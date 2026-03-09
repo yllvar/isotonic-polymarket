@@ -16,6 +16,9 @@ class OrderTracker:
         self.filled_orders = []
         self.canceled_orders = []
         self.virtual_balance = 1000.0
+        self.locked_balance = 0.0
+        self.positions = {}
+        self.locked_positions = {}
         self.virtual_pnl = 0.0
         self.trade_logger = TradeLogger()
         self.token_fees = {} # token_id -> {"rate": float, "exp": int}
@@ -30,11 +33,42 @@ class OrderTracker:
             self.token_fees[token_id] = {"rate": 0.0, "exp": 0} # No fees
 
     def add_order(self, token_id, side, price, size):
+        side = side.upper()
+        
+        # In Polymarket, "Shorting" YES means you are buying NO, or Minting 1 YES & 1 NO for $1.00 then selling the YES.
+        # To mirror real-world Conditional Token AMM trading, if we want to "SELL" a token we don't have,
+        # we realistically must pay $1 per share to mint the complete set, and then sell the token_id side.
+        # 
+        # For simplicity in pure CLOB tracking context: we allow SELLs but we charge the full $1.00 per share 
+        # collateral from virtual_balance to 'mint' the opposite side if inventory is missing.
+        
+        if side == "SELL":
+            avail_pos = self.positions.get(token_id, 0.0) - self.locked_positions.get(token_id, 0.0)
+            short_size = max(0.0, size - avail_pos)
+            
+            if short_size > 0:
+                # We must "mint" the difference. Cost = $1.00 per share.
+                mint_cost = short_size * 1.0 
+                avail_bal = self.virtual_balance - self.locked_balance
+                if mint_cost > avail_bal + 1e-4:
+                    return {"status": "error", "message": f"Insufficient USDC to collateralize synthetic short. Have ${avail_bal:.2f}, need ${mint_cost:.2f}."}
+                
+                # Lock the USDC required to collateralize the short mint
+                self.locked_balance += mint_cost
+                
+            self.locked_positions[token_id] = self.locked_positions.get(token_id, 0.0) + size
+        else:
+            cost = size * float(price)
+            avail_bal = self.virtual_balance - self.locked_balance
+            if cost > avail_bal + 1e-4:
+                return {"status": "error", "message": f"Insufficient USDC balance. Have ${avail_bal:.2f}, need ${cost:.2f}."}
+            self.locked_balance += cost
+            
         order_id = f"virtual_{uuid.uuid4().hex[:8]}"
         order = {
             "id": order_id,
             "token_id": token_id,
-            "side": side.upper(),
+            "side": side,
             "price": float(price),
             "size": float(size),
             "timestamp": time.time(),
@@ -47,6 +81,18 @@ class OrderTracker:
     def cancel_order(self, order_id):
         if order_id in self.pending_orders:
             order = self.pending_orders.pop(order_id)
+            
+            # Unlock constrained resources
+            if order["side"] == "BUY":
+                self.locked_balance = max(0.0, self.locked_balance - (order["size"] * order["price"]))
+            else:
+                self.locked_positions[order["token_id"]] = max(0.0, self.locked_positions.get(order["token_id"], 0.0) - order["size"])
+                # Also unlock any collateral tied up in synthetic minting if this sell was canceled
+                avail_pos = self.positions.get(order["token_id"], 0.0)
+                if order["size"] > avail_pos:
+                    unmint_collateral = (order["size"] - avail_pos) * 1.0
+                    self.locked_balance = max(0.0, self.locked_balance - unmint_collateral)
+                
             order["status"] = "CANCELED"
             self.canceled_orders.append(order)
             logger.info(f"[PAPER] Order canceled: {order_id}")
@@ -146,14 +192,51 @@ class OrderTracker:
                 else:
                     order["status"] = "PARTIAL"
                 
-                # Update virtual USDC balance
+                # Update virtual resources based on execution
                 if order["side"] == "BUY":
-                    self.virtual_balance -= (actual_size * fill_price)
+                    # Unlock the original cost we estimated
+                    locked_cost = actual_size * order["price"]
+                    self.locked_balance -= locked_cost
+                    self.locked_balance = max(0.0, self.locked_balance)
+                    
+                    # Deduct the REAL cost from virtual balance (which includes fee and exact fill price)
+                    actual_cost = (actual_size * fill_price) + fee_usdc
+                    self.virtual_balance -= actual_cost
+                    
+                    # Add shares
+                    self.positions[token_id] = self.positions.get(token_id, 0.0) + actual_size
                 else:
+                    # Check if this SELL requires minting (synthetic shorting)
+                    avail_pos = self.positions.get(token_id, 0.0)
+                    short_size = max(0.0, actual_size - avail_pos)
+                    
+                    if short_size > 0:
+                        # We must mint short_size complete sets at $1.00 each
+                        mint_cost = short_size * 1.0
+                        
+                        # Unlock the collateral we reserved
+                        self.locked_balance = max(0.0, self.locked_balance - mint_cost)
+                        self.virtual_balance -= mint_cost
+                        
+                        # We now possess short_size of token_id (which we immediately sell)
+                        # AND short_size of the complementary token (which we hold as pure intrinsic value)
+                        # We don't bother tracking the complementary token in paper for now, 
+                        # we just consider the $1.00 sunk cost offset by the SELL proceeds.
+                        
+                        # Artificially bump position so subtraction works seamlessly
+                        self.positions[token_id] = self.positions.get(token_id, 0.0) + short_size
+                        
+                    # Selling: unlock the shares we held back
+                    self.locked_positions[token_id] = max(0.0, self.locked_positions.get(token_id, 0.0) - actual_size)
+                    
+                    # Deduct the shares from our physical inventory
+                    self.positions[token_id] -= actual_size
+                    
+                    # Add dollars (Selling token we own, or token we just synthetically minted)
                     proceeds = (actual_size * fill_price) - fee_usdc
                     self.virtual_balance += proceeds
                 
                 self.trade_logger.log_trade(fill_record, self.virtual_balance)
-                logger.info(f"[PAPER] {order['status']}: {actual_size:.2f} of {token_id} @ ${fill_price:.4f}. Fee: ${fee_usdc:.4f} USDC. V-Balance: ${self.virtual_balance:.2f}")
+                logger.info(f"[PAPER] {order['status']}: {actual_size:.2f} of {token_id} @ ${fill_price:.4f}. Fee: ${fee_usdc:.4f} USDC. V-Balance: ${self.virtual_balance:.2f} Pos: {self.positions.get(token_id, 0.0):.2f}")
 
         return filled_this_tick

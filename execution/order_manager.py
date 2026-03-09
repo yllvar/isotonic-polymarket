@@ -139,8 +139,8 @@ class OrderManager:
     async def get_usdc_balance(self):
         """Fetches available USDC trading balance."""
         if not self.client:
-            # Fake balance for paper trading mode
-            return self.tracker.virtual_balance
+            # Fake balance for paper trading mode (minus locked limits)
+            return self.tracker.virtual_balance - getattr(self.tracker, "locked_balance", 0.0)
             
         try:
             # PyClobClient implementation details vary, we assume standard get_balance or similar generic approach

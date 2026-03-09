@@ -1,0 +1,72 @@
+import numpy as np
+from collections import deque
+
+class IncrementalFeatures:
+    """
+    Computes technical features incrementally (O(1) to O(K) complexity per update)
+    without using heavy pandas rolling windows. This guarantees sub-millisecond
+    latency per tick, eliminating jitter on the event loop.
+    """
+    def __init__(self, token_id):
+        self.token_id = token_id
+        # Max lookback for mid is 30 for mean_revert.
+        # Max lookback for spread is 50 for spread_z.
+        # Max lookback for differences is 14 for RSI.
+        self.mids = deque(maxlen=30)
+        self.spreads = deque(maxlen=50)
+        self.diffs = deque(maxlen=14)
+        
+    def update(self, mid, spread):
+        """
+        Updates internal state with a new observation and returns the feature dict if ready.
+        Otherwise returns None.
+        """
+        if len(self.mids) > 0:
+            self.diffs.append(mid - self.mids[-1])
+            
+        self.mids.append(mid)
+        self.spreads.append(spread)
+        
+        # We need enough data to calculate all features.
+        # Minimum needed: 50 spreads, 30 mids, 14 diffs.
+        if len(self.spreads) < 50 or len(self.mids) < 30 or len(self.diffs) < 14:
+            return None
+            
+        # momentum_5 calculates pct_change(5) = (current / mid[-6]) - 1
+        momentum_5 = (mid / self.mids[-6]) - 1.0 if self.mids[-6] != 0 else 0.0
+        
+        # momentum_20 calculates pct_change(20) = (current / mid[-21]) - 1
+        momentum_20 = (mid / self.mids[-21]) - 1.0 if self.mids[-21] != 0 else 0.0
+        
+        # vol_10 = std over last 10
+        vol_10 = np.std(list(self.mids)[-10:], ddof=1)
+        
+        # spread_z
+        spread_50 = list(self.spreads)
+        spread_std = np.std(spread_50, ddof=1)
+        spread_z = (spread - np.mean(spread_50)) / spread_std if spread_std != 0 else 0.0
+        
+        # mean_revert over last 30
+        mean_revert = mid - np.mean(list(self.mids))
+        
+        # rsi over 14 periods
+        diffs_14 = list(self.diffs)
+        avg_gain = sum(d for d in diffs_14 if d > 0) / 14.0
+        avg_loss = sum(-d for d in diffs_14 if d < 0) / 14.0
+        
+        if avg_loss == 0:
+            rsi = 100.0 if avg_gain > 0 else 50.0
+        else:
+            rs = avg_gain / avg_loss
+            rsi = 100.0 - (100.0 / (1.0 + rs))
+            
+        return {
+            "mid": mid,
+            "spread": spread,
+            "momentum_5": momentum_5,
+            "momentum_20": momentum_20,
+            "vol_10": vol_10,
+            "spread_z": spread_z,
+            "mean_revert": mean_revert,
+            "rsi": rsi
+        }

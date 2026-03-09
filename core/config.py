@@ -1,0 +1,20 @@
+import os
+import logging
+from dotenv import load_dotenv
+
+load_dotenv()
+
+POLY_REST_API = "https://clob.polymarket.com"
+POLY_WS_API = "wss://ws-subscriptions-clob.polymarket.com/ws/market"
+
+LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
+PAPER_TRADE = os.getenv("PAPER_TRADE", "True").lower() in ("true", "1", "yes", "t")
+WALLET_ADDRESS = os.getenv("WALLET_ADDRESS", "")
+PRIVATE_KEY = os.getenv("PRIVATE_KEY", "")
+MODEL_PATH = os.getenv("MODEL_PATH", "")
+
+def setup_logging():
+    logging.basicConfig(
+        level=getattr(logging, LOG_LEVEL),
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )

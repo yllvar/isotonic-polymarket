@@ -1,0 +1,11 @@
+numpy
+pandas
+scikit-learn
+joblib
+websockets
+py-clob-client
+requests
+python-dotenv
+vaderSentiment
+bm25s==0.3.2
+BM25==0.3.2

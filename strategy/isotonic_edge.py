@@ -10,14 +10,38 @@ class IsotonicEdgeStrategy:
     Main strategy that glues together local orderbook events, incremental
     feature engineering, asynchronous sentiment fetching, and order execution.
     """
-    def __init__(self, model, tokens, sentiment_queue):
+    def __init__(self, model_path_or_model, tokens, sentiment_queue):
+        import joblib
+        from core.config import MODEL_PATH
+        
+        if isinstance(model_path_or_model, str):
+            self.model_path = model_path_or_model
+            model = joblib.load(model_path_or_model)
+        else:
+            self.model_path = MODEL_PATH
+            model = model_path_or_model
+            
         self.inference = PolymarketModel(model)
         self.feature_engines = {t: IncrementalFeatures(t) for t in tokens}
         self.sentiment_queue = sentiment_queue
         self.order_manager = OrderManager()
         
+        # Bind the callback so OrderManager can order a brain-swap after 425 retraining
+        self.order_manager.on_model_retrained_callback = self.reload_model
+        
         # Cache for latest asynchronous sentiment scores
         self.current_sentiment = {t: 0.0 for t in tokens}
+
+    def reload_model(self):
+        """Triggered automatically via callback when 425 downtime successfully performs a background retraining."""
+        import joblib
+        try:
+            logger.info(f"Hot-reloading newly calibrated model from {self.model_path} into Inference engine...")
+            model = joblib.load(self.model_path)
+            self.inference = PolymarketModel(model)
+            logger.info("Model hot-reloaded successfully! Proceeding with fresh probabilities.")
+        except Exception as e:
+            logger.error(f"Failed to hot-reload model: {e}")
 
     def _update_sentiment(self):
         """Non-blocking poll of the multiprocessing sentiment queue"""

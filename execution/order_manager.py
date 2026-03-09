@@ -40,6 +40,57 @@ class OrderManager:
         else:
             logger.warning("OrderManager missing wallet configuration. Defaulting to paper trading.")
         
+    async def _execute_with_retry(self, func, *args, **kwargs):
+        """Wraps py_clob_client calls with 425 Exponential Backoff and triggers retraining."""
+        max_retries = 10
+        delay = 1.0
+        
+        for attempt in range(max_retries):
+            try:
+                resp = await asyncio.to_thread(func, *args, **kwargs)
+                if isinstance(resp, dict) and ("425" in str(resp.get("error", "")) or "Too Early" in str(resp.get("error", ""))):
+                    raise Exception("425 Too Early")
+                return resp
+            except Exception as e:
+                error_msg = str(e)
+                if "425" in error_msg or "Too Early" in error_msg or "Too early" in error_msg:
+                    logger.warning(f"Engine restarting (425). Retrying in {delay}s...")
+                    
+                    if attempt == 0:
+                        asyncio.create_task(self._trigger_retraining())
+                        
+                    await asyncio.sleep(delay)
+                    delay = min(delay * 2, 30.0)
+                    continue
+                else:
+                    raise e
+                    
+        raise Exception("Engine restart exceeded maximum retry attempts")
+        
+    async def _trigger_retraining(self):
+        """Spawns model recalibration during the guaranteed 90-second downtime."""
+        if getattr(self, "_is_training", False):
+            return
+        self._is_training = True
+        logger.info("425 Downtime detected: Initiating automated model recalibration...")
+        try:
+            process = await asyncio.create_subprocess_exec(
+                "python", "train_model.py",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE
+            )
+            stdout, stderr = await process.communicate()
+            if process.returncode == 0:
+                logger.info("Model recalibration completed successfully during downtime!")
+                if hasattr(self, 'on_model_retrained_callback') and self.on_model_retrained_callback:
+                    self.on_model_retrained_callback()
+            else:
+                logger.error(f"Model retraining failed: {stderr.decode()}")
+        except Exception as e:
+            logger.error(f"Error triggering retraining: {e}")
+        finally:
+            self._is_training = False
+        
     async def place_order(self, token_id, side, price, size):
         logger.info(f"Placing order: {side} {size} of {token_id} at {price:.4f}")
         
@@ -58,7 +109,7 @@ class OrderManager:
             )
             
             # Post order (creates L2 payload, signs EIP712, HTTP POSTs to match engine)
-            resp = await asyncio.to_thread(
+            resp = await self._execute_with_retry(
                 self.client.create_and_post_order, 
                 order_args, 
                 OrderType.GTC
@@ -78,7 +129,7 @@ class OrderManager:
             return {"status": "success"} # Fallback if tracker not initialized
             
         try:
-            resp = await asyncio.to_thread(self.client.cancel, order_id)
+            resp = await self._execute_with_retry(self.client.cancel, order_id)
             logger.info(f"Cancel response: {resp}")
             return {"status": "success"}
         except Exception as e:

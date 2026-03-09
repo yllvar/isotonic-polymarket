@@ -12,7 +12,6 @@ from core.config import setup_logging
 from data.websocket_client import PolyWebsocketClient
 from models.sentiment_worker import SentimentWorker
 from data.database import init_db, get_connection
-from collect_data import select_dynamic_tokens
 
 logger = logging.getLogger(__name__)
 

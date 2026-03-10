@@ -7,7 +7,7 @@ from py_clob_client.clob_types import OrderArgs, OrderType, ApiCreds
 logger = logging.getLogger(__name__)
 
 from execution.order_tracker import OrderTracker
-from core.config import WALLET_ADDRESS, PRIVATE_KEY, PAPER_TRADE
+from core.config import WALLET_ADDRESS, PRIVATE_KEY, PAPER_TRADE, MAX_KELLY_FRACTION
 
 class OrderManager:
     """
@@ -166,8 +166,9 @@ class OrderManager:
             logger.warning("Insufficient USDC balance to execute trade.")
             return
 
-        trade_usd_amount = available_capital * edge_result["kelly_size"]
-        
+        kelly = min(edge_result["kelly_size"], MAX_KELLY_FRACTION)
+        kelly = min(edge_result["kelly_size"], MAX_KELLY_FRACTION)
+        trade_usd_amount = available_capital * kelly        
         # Polymarket sizes are ordered in terms of shares, not raw USDC
         price = edge_result["market_price"]
         size = trade_usd_amount / price if price > 0 else 0

@@ -12,6 +12,7 @@ PAPER_TRADE = os.getenv("PAPER_TRADE", "True").lower() in ("true", "1", "yes", "
 WALLET_ADDRESS = os.getenv("WALLET_ADDRESS", "")
 PRIVATE_KEY = os.getenv("PRIVATE_KEY", "")
 MODEL_PATH = os.getenv("MODEL_PATH", "")
+MAX_KELLY_FRACTION = float(os.getenv("MAX_KELLY_FRACTION", "0.10"))
 
 def setup_logging():
     logging.basicConfig(

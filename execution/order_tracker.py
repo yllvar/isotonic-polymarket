@@ -22,8 +22,38 @@ class OrderTracker:
         self.virtual_pnl = 0.0
         self.trade_logger = TradeLogger()
         self.token_fees = {} # token_id -> {"rate": float, "exp": int}
+        self.token_pairs = {} # token_id -> matching_token_id (YES <-> NO)
+
+
+    def set_token_pair(self, t1, t2):
+        """Registers a complementary token pair for synthetic minting/unminting."""
+        self.token_pairs[t1] = t2
+        self.token_pairs[t2] = t1
+
+    def _unmint_if_possible(self, token_id):
+        """
+        Check if we hold BOTH YES and NO tokens for a market. 
+        If so, 'unmint' or redeem the pairs for $1.00 each.
+        """
+        match_id = self.token_pairs.get(token_id)
+        if not match_id:
+            return
+            
+        # We can unmint based on the MIN inventory of the pair
+        # Ensure we don't unmint what is currently 'locked' in pending SELL orders
+        avail_t1 = self.positions.get(token_id, 0.0) - self.locked_positions.get(token_id, 0.0)
+        avail_t2 = self.positions.get(match_id, 0.0) - self.locked_positions.get(match_id, 0.0)
+        
+        common = min(avail_t1, avail_t2)
+        if common > 0.0001:
+            # Redeem! 1 share of YES + 1 share of NO = $1.00 USDC
+            self.positions[token_id] -= common
+            self.positions[match_id] -= common
+            self.virtual_balance += common
+            logger.info(f"[PAPER] UNMINT: Redeemed {common:.2f} pairs for ${common:.2f} USDC.")
 
     def get_collateral_ratio(self):
+
         """Returns percentage of total book value (balance + collateral) currently locked."""
         total_book = self.virtual_balance + self.locked_balance
         if total_book == 0: return 0.0
@@ -226,8 +256,10 @@ class OrderTracker:
                         
                         # We now possess short_size of token_id (which we immediately sell)
                         # AND short_size of the complementary token (which we hold as pure intrinsic value)
-                        # We don't bother tracking the complementary token in paper for now, 
-                        # we just consider the $1.00 sunk cost offset by the SELL proceeds.
+                        match_id = self.token_pairs.get(token_id)
+                        if match_id:
+                            self.positions[match_id] = self.positions.get(match_id, 0.0) + short_size
+                            logger.info(f"[PAPER] MINT: Locked $1.00 USDC to mint 1 share of {token_id} and {match_id}.")
                         
                         # Artificially bump position so subtraction works seamlessly
                         self.positions[token_id] = self.positions.get(token_id, 0.0) + short_size
@@ -244,5 +276,8 @@ class OrderTracker:
                 
                 self.trade_logger.log_trade(fill_record, self.virtual_balance)
                 logger.info(f"[PAPER] {order['status']}: {actual_size:.2f} of {token_id} @ ${fill_price:.4f}. Fee: ${fee_usdc:.4f} USDC. V-Balance: ${self.virtual_balance:.2f} Pos: {self.positions.get(token_id, 0.0):.2f}")
+                
+                # After fill, check if we can unmint/redeem any pairs
+                self._unmint_if_possible(token_id)
 
         return filled_this_tick

@@ -27,8 +27,13 @@ class IsotonicEdgeStrategy:
         self.sentiment_queue = sentiment_queue
         self.order_manager = OrderManager()
         
-        # Track which tokens are YES vs NO. 
-        self.token_is_yes = {m["token_id"]: m.get("is_yes", True) for m in markets_meta}
+        # Track which tokens are YES vs NO and link matching pairs. 
+        self.token_is_yes = {}
+        for m in markets_meta:
+            t_id = m["token_id"]
+            self.token_is_yes[t_id] = m.get("is_yes", True)
+            if m.get("match_token_id"):
+                self.order_manager.set_token_pair(t_id, m["match_token_id"])
         
         # Bind the callback so OrderManager can order a brain-swap after 425 retraining
         self.order_manager.on_model_retrained_callback = self.reload_model

@@ -58,13 +58,30 @@ def select_dynamic_markets():
             try:
                 tokens = json.loads(clob_tokens_str)
                 # Convention: first token is usually YES, second is NO
-                for i, t in enumerate(tokens):
+                if len(tokens) == 2:
+                    t_yes, t_no = tokens[0], tokens[1]
                     selected_meta.append({
-                        "token_id": t,
+                        "token_id": t_yes,
                         "fee_type": fee_type,
-                        "is_yes": (i == 0),
+                        "is_yes": True,
+                        "match_token_id": t_no,
                         "question": m.get("question", "")
                     })
+                    selected_meta.append({
+                        "token_id": t_no,
+                        "fee_type": fee_type,
+                        "is_yes": False,
+                        "match_token_id": t_yes,
+                        "question": m.get("question", "")
+                    })
+                else:
+                    for i, t in enumerate(tokens):
+                        selected_meta.append({
+                            "token_id": t,
+                            "fee_type": fee_type,
+                            "is_yes": (i == 0),
+                            "question": m.get("question", "")
+                        })
             except Exception:
                 pass
                     

@@ -218,3 +218,8 @@ class OrderManager:
         """Configures fee model for a specific token in paper trading."""
         if self.tracker:
             self.tracker.set_token_fee_config(token_id, fee_type)
+
+    def set_token_pair(self, t1, t2):
+        """Registers a complementary token pair for synthetic minting/unminting."""
+        if self.tracker:
+            self.tracker.set_token_pair(t1, t2)

@@ -6,10 +6,11 @@ class PolymarketModel:
     def __init__(self, model):
         self.model = model
 
-    def predict_edge(self, features_dict, market_price, sentiment_score=0.0):
+    def predict_edge(self, features_dict, market_price, sentiment_score=0.0, is_yes=True):
         """
         Takes the incremental features dict, market price, and optional sentiment 
         score, runs inference, and calculates edge.
+        is_yes: True if evaluating the YES token, False for NO token.
         """
         if features_dict is None:
             return None
@@ -27,10 +28,12 @@ class PolymarketModel:
         try:
             model_prob = self.model.predict_proba(feature_vector)[0, 1]
         except NotFittedError:
-            # Fallback if testing with dummy model
-            model_prob = 0.5
+            # Fallback if testing with dummy model: default to market price (zero edge)
+            model_prob = market_price if is_yes else (1 - market_price)
             
-        edge = model_prob - market_price
+        # Fix: For NO tokens, Prob(NO) = 1 - Prob(Yes)
+        effective_prob = model_prob if is_yes else (1 - model_prob)
+        edge = effective_prob - market_price
         
         if 0 < market_price < 1:
             kelly = abs(edge) / (market_price * (1 - market_price))
@@ -46,7 +49,7 @@ class PolymarketModel:
             signal = "NO_TRADE"
             
         return {
-            "model_prob": round(model_prob, 4),
+            "model_prob": round(effective_prob, 4),
             "market_price": round(market_price, 4),
             "edge_bps": round(edge * 10000, 1),
             "signal": signal,

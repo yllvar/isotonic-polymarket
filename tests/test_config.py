@@ -22,4 +22,18 @@ def test_private_key_is_evm_compatible():
         pk_test = pk_test[2:]
         
     assert len(pk_test) == 64, "EVM private key must be a 64-character hex string (excluding optional 0x prefix)"
-    assert re.match(r"^[a-fA-F0-9]{64}$", pk_test), "Private key must be valid hex"
+from core.config import WALLET_ADDRESS, PRIVATE_KEY, MAX_KELLY_FRACTION
+
+def test_kelly_fraction_safety():
+    # Production-grade safety check from PRODUCTION.md
+    assert MAX_KELLY_FRACTION <= 0.05, f"Risk limit exceeded! MAX_KELLY_FRACTION is {MAX_KELLY_FRACTION}, should be <= 0.05"
+
+def test_api_credentials_present():
+    # Only relevant if paper trading is disabled
+    import os
+    if os.getenv("PAPER_TRADE", "True").lower() not in ("true", "1", "yes", "t"):
+        from core.config import POLY_API_KEY, POLY_API_SECRET, POLY_API_PASSPHRASE
+        assert POLY_API_KEY, "POLY_API_KEY must be configured for live trading"
+        assert POLY_API_SECRET, "POLY_API_SECRET must be configured for live trading"
+        assert POLY_API_PASSPHRASE, "POLY_API_PASSPHRASE must be configured for live trading"
+

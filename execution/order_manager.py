@@ -174,12 +174,21 @@ class OrderManager:
             
         side = "SELL" if signal == "BUY_NO" else "BUY"
         
-        # Check collateral cap for synthetic shorts (SELL signals)
+        # Inventory-Aware Logic:
+        # If we have a BUY_NO (SELL) signal, check if we actually own shares.
+        existing_pos = 0.0
+        if self.tracker:
+            existing_pos = self.tracker.positions.get(token_id, 0.0) - self.tracker.locked_positions.get(token_id, 0.0)
+
+        # Check collateral cap ONLY for synthetic shorts (selling more than we own)
         if side == "SELL" and self.tracker:
-            ratio = self.tracker.get_collateral_ratio()
-            if ratio >= MAX_COLLATERAL_RATIO:
-                logger.warning(f"Collateral limit reached ({ratio*100:.1f}%). Skipping SELL order.")
-                return
+            if existing_pos <= 0: # Pure synthetic short
+                ratio = self.tracker.get_collateral_ratio()
+                if ratio >= MAX_COLLATERAL_RATIO:
+                    logger.warning(f"Collateral limit reached ({ratio*100:.1f}%). Skipping synthetic SELL.")
+                    return
+            # Note: if existing_pos > 0 but < requested size, OrderTracker is already
+            # smart enough to mint the remainder. We'll let it happen or scale here.
         
         # Dynamically size the trade based on real time capital availability
         available_capital = await self.get_usdc_balance()

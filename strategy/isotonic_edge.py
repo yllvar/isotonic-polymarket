@@ -10,7 +10,7 @@ class IsotonicEdgeStrategy:
     Main strategy that glues together local orderbook events, incremental
     feature engineering, asynchronous sentiment fetching, and order execution.
     """
-    def __init__(self, model_path_or_model, tokens, sentiment_queue):
+    def __init__(self, model_path_or_model, markets_meta, sentiment_queue):
         import joblib
         from core.config import MODEL_PATH
         
@@ -21,10 +21,14 @@ class IsotonicEdgeStrategy:
             self.model_path = MODEL_PATH
             model = model_path_or_model
             
+        tokens = [m["token_id"] for m in markets_meta]
         self.inference = PolymarketModel(model)
         self.feature_engines = {t: IncrementalFeatures(t) for t in tokens}
         self.sentiment_queue = sentiment_queue
         self.order_manager = OrderManager()
+        
+        # Track which tokens are YES vs NO. 
+        self.token_is_yes = {m["token_id"]: m.get("is_yes", True) for m in markets_meta}
         
         # Bind the callback so OrderManager can order a brain-swap after 425 retraining
         self.order_manager.on_model_retrained_callback = self.reload_model
@@ -79,9 +83,10 @@ class IsotonicEdgeStrategy:
             return
             
         sentiment = self.current_sentiment.get(token, 0.0)
+        is_yes = self.token_is_yes.get(token, True)
         
         # 3. Model Inference (GBM + Isotonic Calibration)
-        edge_result = self.inference.predict_edge(features_dict, mid, sentiment)
+        edge_result = self.inference.predict_edge(features_dict, mid, sentiment, is_yes=is_yes)
         
         # 4. Trigger execution if we have an edge
         if edge_result and edge_result["signal"] != "NO_TRADE":

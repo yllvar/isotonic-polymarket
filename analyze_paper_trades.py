@@ -7,22 +7,26 @@ print(f"Total Trades: {len(df)}")
 print(f"Columns: {df.columns.tolist()}")
 
 # Basic analysis
-sides = df['side'].value_counts()
+sides = df['Side'].value_counts()
 print(f"\nSides distribution:\n{sides}")
 
-print("\nTrade Statuses:")
-print(df['status'].value_counts())
+# Filter out status as it's not in the CSV columns
+# if 'status' in df.columns:
+#     print("\nTrade Statuses:")
+#     print(df['status'].value_counts())
 
-if 'realized_pnl' in df.columns:
-    print(f"\nTotal Realized PnL: ${df['realized_pnl'].sum():.2f}")
-    
-# Let's see some basic summary of execution prices or spreads
-if 'price' in df.columns:
-    print(f"\nAverage Execution Price: {df['price'].mean():.4f}")
+if 'FillPrice' in df.columns:
+    print(f"\nAverage Execution Price: {df['FillPrice'].mean():.4f}")
 
-if 'pnl' in df.columns:
-    winners = df[df['pnl'] > 0]
-    losers = df[df['pnl'] <= 0]
-    print(f"\nTotal Realized PnL: ${df['pnl'].sum():.2f}")
-    print(f"Win Rate: {len(winners)/len(df)*100:.2f}%")
+# VirtualBalance analysis
+if 'VirtualBalance' in df.columns:
+    start_bal = 1000.0
+    end_bal = df['VirtualBalance'].iloc[-1]
+    pnl = end_bal - start_bal
+    print(f"\nPortfolio Analysis:")
+    print(f"Starting balance: ${start_bal:.2f}")
+    print(f"Current balance:  ${end_bal:.2f}")
+    print(f"Unrealized PnL (USDC change): ${pnl:.2f}")
+    print(f"Max Drawdown (USDC): ${start_bal - df['VirtualBalance'].min():.2f}")
+
 

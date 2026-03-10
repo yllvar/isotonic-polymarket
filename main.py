@@ -57,10 +57,12 @@ def select_dynamic_markets():
             
             try:
                 tokens = json.loads(clob_tokens_str)
-                for t in tokens:
+                # Convention: first token is usually YES, second is NO
+                for i, t in enumerate(tokens):
                     selected_meta.append({
                         "token_id": t,
                         "fee_type": fee_type,
+                        "is_yes": (i == 0),
                         "question": m.get("question", "")
                     })
             except Exception:
@@ -105,7 +107,7 @@ async def main():
         logger.warning("No MODEL_PATH defined. Using DummyModel for paper trading.")
         model_instance = DummyModel()
         
-    strategy = IsotonicEdgeStrategy(model_instance, token_id_list, sentiment_worker.score_queue)
+    strategy = IsotonicEdgeStrategy(model_instance, markets_meta, sentiment_worker.score_queue)
     
     # 4. Configure Paper Trading Fees (Walk-Forward Realism)
     for m in markets_meta:

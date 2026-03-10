@@ -22,6 +22,12 @@ class OrderTracker:
         self.virtual_pnl = 0.0
         self.trade_logger = TradeLogger()
         self.token_fees = {} # token_id -> {"rate": float, "exp": int}
+
+    def get_collateral_ratio(self):
+        """Returns percentage of total book value (balance + collateral) currently locked."""
+        total_book = self.virtual_balance + self.locked_balance
+        if total_book == 0: return 0.0
+        return self.locked_balance / total_book
         
     def set_token_fee_config(self, token_id, fee_type="crypto"):
         """Sets fee parameters based on market category."""

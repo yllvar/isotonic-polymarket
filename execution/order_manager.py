@@ -9,7 +9,7 @@ logger = logging.getLogger(__name__)
 from execution.order_tracker import OrderTracker
 from core.config import (
     WALLET_ADDRESS, PRIVATE_KEY, PAPER_TRADE, MAX_KELLY_FRACTION,
-    POLY_API_KEY, POLY_API_SECRET, POLY_API_PASSPHRASE
+    POLY_API_KEY, POLY_API_SECRET, POLY_API_PASSPHRASE, MAX_COLLATERAL_RATIO
 )
 
 class OrderManager:
@@ -173,6 +173,13 @@ class OrderManager:
             return
             
         side = "SELL" if signal == "BUY_NO" else "BUY"
+        
+        # Check collateral cap for synthetic shorts (SELL signals)
+        if side == "SELL" and self.tracker:
+            ratio = self.tracker.get_collateral_ratio()
+            if ratio >= MAX_COLLATERAL_RATIO:
+                logger.warning(f"Collateral limit reached ({ratio*100:.1f}%). Skipping SELL order.")
+                return
         
         # Dynamically size the trade based on real time capital availability
         available_capital = await self.get_usdc_balance()

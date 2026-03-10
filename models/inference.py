@@ -1,6 +1,6 @@
 import numpy as np
 from sklearn.exceptions import NotFittedError
-from core.config import MAX_KELLY_FRACTION
+from core.config import MAX_KELLY_FRACTION, MIN_SIGNAL_EDGE
 
 class PolymarketModel:
     def __init__(self, model):
@@ -38,9 +38,9 @@ class PolymarketModel:
             kelly = 0
         kelly = max(0, min(kelly, MAX_KELLY_FRACTION))
         
-        if edge > 0.02:
+        if edge > MIN_SIGNAL_EDGE:
             signal = "BUY_YES"
-        elif edge < -0.02:
+        elif edge < -MIN_SIGNAL_EDGE:
             signal = "BUY_NO"
         else:
             signal = "NO_TRADE"

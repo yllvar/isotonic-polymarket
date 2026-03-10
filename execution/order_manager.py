@@ -1,5 +1,6 @@
 import logging
 import asyncio
+import time
 import os
 from py_clob_client.client import ClobClient
 from py_clob_client.clob_types import OrderArgs, OrderType, ApiCreds
@@ -214,12 +215,44 @@ class OrderManager:
         if self.client is None and getattr(self, "tracker", None):
             self.tracker.process_tick(token_id, book)
 
-    def set_token_fee_config(self, token_id, fee_type):
-        """Configures fee model for a specific token in paper trading."""
-        if self.tracker:
-            self.tracker.set_token_fee_config(token_id, fee_type)
-
     def set_token_pair(self, t1, t2):
         """Registers a complementary token pair for synthetic minting/unminting."""
         if self.tracker:
             self.tracker.set_token_pair(t1, t2)
+
+    def get_position_stats(self, token_id):
+        """Returns {size, avg_cost, pnl_pct, age_seconds} for a token."""
+        if not self.tracker:
+            return None
+            
+        size = self.tracker.positions.get(token_id, 0.0)
+        avg_cost = self.tracker.avg_cost.get(token_id, 0.0)
+        entry_time = self.tracker.entry_timestamps.get(token_id, time.time())
+        age = time.time() - entry_time
+        
+        return {
+            "size": size,
+            "avg_cost": avg_cost,
+            "age_seconds": age
+        }
+
+    async def close_position(self, token_id, pct=1.0, label="RISK_EXIT"):
+        """Exits a percentage of an open position."""
+        stats = self.get_position_stats(token_id)
+        if not stats or stats["size"] <= 0:
+            return
+            
+        exit_size = stats["size"] * pct
+        if exit_size < 1: # Too small to bother
+            return
+            
+        # To close a position, we just SELL it. 
+        # We need the current mid price to set a limit order.
+        # This assumes the strategy or a cache provides the latest price.
+        # For simplicity, we'll let the OrderTracker logic handle the fill against 
+        # whatever the current book is when pused.
+        
+        # We'll use a dummy 'market' price for the limit order (e.g. 0.01 for SELL) 
+        # to ensure it crosses the spread and fills.
+        logger.warning(f"[{label}] Triggering exit for {pct*100}% of {token_id} ({exit_size:.2f} shares)")
+        await self.place_order(token_id, "SELL", 0.01, exit_size)

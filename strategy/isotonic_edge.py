@@ -1,4 +1,6 @@
 import logging
+import asyncio
+import time
 from features.incremental import IncrementalFeatures
 from models.inference import PolymarketModel
 from execution.order_manager import OrderManager
@@ -40,6 +42,12 @@ class IsotonicEdgeStrategy:
         
         # Cache for latest asynchronous sentiment scores
         self.current_sentiment = {t: 0.0 for t in tokens}
+        
+        # Cache for latest edge results (to support Stale Signal detection)
+        self.latest_edge = {t: None for t in tokens}
+        
+        # Start the proactive Risk Guard loop
+        asyncio.create_task(self.risk_guard_loop())
 
     def reload_model(self):
         """Triggered automatically via callback when 425 downtime successfully performs a background retraining."""
@@ -92,8 +100,54 @@ class IsotonicEdgeStrategy:
         
         # 3. Model Inference (GBM + Isotonic Calibration)
         edge_result = self.inference.predict_edge(features_dict, mid, sentiment, is_yes=is_yes)
+        self.latest_edge[token] = edge_result
         
         # 4. Trigger execution if we have an edge
         if edge_result and edge_result["signal"] != "NO_TRADE":
             logger.info(f"TRADE SIGNAL for {token}: {edge_result}")
             await self.order_manager.execute_trade_signal(token, edge_result)
+
+    async def risk_guard_loop(self):
+        """
+        Proactive risk management loop that runs every 5 minutes.
+        Checks for Take Profit, Stop Loss, and Stale Signals.
+        """
+        logger.info("Risk Guard loop started.")
+        while True:
+            try:
+                await asyncio.sleep(300) # 5 minutes
+                
+                # Iterate over tokens we might have positions in
+                for token in list(self.feature_engines.keys()):
+                    stats = self.order_manager.get_position_stats(token)
+                    if not stats or stats["size"] <= 0.001:
+                        continue
+                        
+                    # Calculate unrealized PnL based on latest mid price
+                    curr_mid = self.feature_engines[token].last_mid
+                    if curr_mid == 0: continue
+                    
+                    avg_cost = stats["avg_cost"]
+                    pnl_pct = (curr_mid - avg_cost) / avg_cost if avg_cost > 0 else 0
+                    
+                    # 1. Take Profit (+15% gain -> Scale out 50%)
+                    if pnl_pct >= 0.15:
+                        await self.order_manager.close_position(token, pct=0.5, label="TAKE_PROFIT")
+                        continue # Don't double-trigger
+                        
+                    # 2. Stop Loss (-25% loss -> Exit 100%)
+                    if pnl_pct <= -0.25:
+                        await self.order_manager.close_position(token, pct=1.0, label="STOP_LOSS")
+                        continue
+                        
+                    # 3. Stale Signal (Age > 1hr AND Edge < 2%)
+                    if stats["age_seconds"] >= 3600:
+                        edge_res = self.latest_edge.get(token)
+                        edge_bps = abs(edge_res["edge_bps"]) if edge_res else 0
+                        if edge_bps < 200: # 200 bps = 2%
+                            await self.order_manager.close_position(token, pct=1.0, label="STALE_EXIT")
+                            
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.error(f"Error in Risk Guard loop: {e}")

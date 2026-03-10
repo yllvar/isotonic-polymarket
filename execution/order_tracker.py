@@ -23,6 +23,8 @@ class OrderTracker:
         self.trade_logger = TradeLogger()
         self.token_fees = {} # token_id -> {"rate": float, "exp": int}
         self.token_pairs = {} # token_id -> matching_token_id (YES <-> NO)
+        self.avg_cost = {} # token_id -> float (weighted average entry)
+        self.entry_timestamps = {} # token_id -> float
 
 
     def set_token_pair(self, t1, t2):
@@ -239,8 +241,20 @@ class OrderTracker:
                     actual_cost = (actual_size * fill_price) + fee_usdc
                     self.virtual_balance -= actual_cost
                     
+                    # Update weighted average cost for BUYs
+                    current_size = self.positions.get(token_id, 0.0)
+                    current_avg = self.avg_cost.get(token_id, 0.0)
+                    
+                    if current_size == 0:
+                        self.avg_cost[token_id] = fill_price
+                        self.entry_timestamps[token_id] = time.time()
+                    else:
+                        # Simple weighted average
+                        new_total_cost = (current_size * current_avg) + (actual_size * fill_price)
+                        self.avg_cost[token_id] = new_total_cost / (current_size + actual_size)
+                    
                     # Add shares
-                    self.positions[token_id] = self.positions.get(token_id, 0.0) + actual_size
+                    self.positions[token_id] = current_size + actual_size
                 else:
                     # Check if this SELL requires minting (synthetic shorting)
                     avail_pos = self.positions.get(token_id, 0.0)
@@ -274,6 +288,11 @@ class OrderTracker:
                     proceeds = (actual_size * fill_price) - fee_usdc
                     self.virtual_balance += proceeds
                 
+                # If position is now zero, clear the tracking stats
+                if self.positions.get(token_id, 0.0) <= 0.0001:
+                    self.avg_cost[token_id] = 0.0
+                    self.entry_timestamps.pop(token_id, None)
+
                 self.trade_logger.log_trade(fill_record, self.virtual_balance)
                 logger.info(f"[PAPER] {order['status']}: {actual_size:.2f} of {token_id} @ ${fill_price:.4f}. Fee: ${fee_usdc:.4f} USDC. V-Balance: ${self.virtual_balance:.2f} Pos: {self.positions.get(token_id, 0.0):.2f}")
                 

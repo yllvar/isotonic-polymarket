@@ -7,7 +7,10 @@ from py_clob_client.clob_types import OrderArgs, OrderType, ApiCreds
 logger = logging.getLogger(__name__)
 
 from execution.order_tracker import OrderTracker
-from core.config import WALLET_ADDRESS, PRIVATE_KEY, PAPER_TRADE, MAX_KELLY_FRACTION
+from core.config import (
+    WALLET_ADDRESS, PRIVATE_KEY, PAPER_TRADE, MAX_KELLY_FRACTION,
+    POLY_API_KEY, POLY_API_SECRET, POLY_API_PASSPHRASE
+)
 
 class OrderManager:
     """
@@ -33,7 +36,18 @@ class OrderManager:
                     chain_id=137,
                     key=self.private_key,
                 )
-                self.client.set_api_creds(self.client.create_or_derive_api_creds())
+                
+                # Use provided credentials if available, otherwise derive them
+                if POLY_API_KEY and POLY_API_SECRET and POLY_API_PASSPHRASE:
+                    logger.info("Using pre-configured API credentials.")
+                    self.client.set_api_creds(ApiCreds(
+                        api_key=POLY_API_KEY,
+                        api_secret=POLY_API_SECRET,
+                        api_passphrase=POLY_API_PASSPHRASE
+                    ))
+                else:
+                    logger.info("Deriving API credentials from private key...")
+                    self.client.set_api_creds(self.client.create_or_derive_api_creds())
             except Exception as e:
                 logger.error(f"Failed to initialize ClobClient: {e}")
                 self.client = None

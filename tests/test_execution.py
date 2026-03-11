@@ -42,10 +42,10 @@ async def test_order_manager_trade_signal_handling(mock_clob):
             await om.execute_trade_signal("token1", edge_result_small)
             mock_place.assert_not_called()
             
-            # Case 3: Valid trade (1000 * 0.1 / 0.5 = 200 shares)
+            # Case 3: Valid trade (1000 * 0.05 / 0.5 = 100 shares)
             edge_result_valid = {"signal": "BUY_YES", "kelly_size": 0.1, "market_price": 0.5}
             await om.execute_trade_signal("token1", edge_result_valid)
-            mock_place.assert_called_once_with("token1", "BUY", 0.5, 200.0)
+            mock_place.assert_called_once_with("token1", "BUY", 0.5, 100.0)
             mock_place.reset_mock()
             
         # Case 4: Insufficient Balance test

@@ -1,6 +1,7 @@
 import uuid
 import logging
 import time
+import os
 
 from data.trade_logger import TradeLogger
 
@@ -11,20 +12,54 @@ class OrderTracker:
     In-memory matching engine for walk-forward backtesting.
     Simulates limit order executions against live WebSocket L2 streams.
     """
-    def __init__(self):
+    def __init__(self, trade_log_path="logs/paper_trades.csv"):
         self.pending_orders = {}
         self.filled_orders = []
         self.canceled_orders = []
-        self.virtual_balance = 1000.0
+        self.virtual_balance = 100.0
         self.locked_balance = 0.0
         self.positions = {}
         self.locked_positions = {}
         self.virtual_pnl = 0.0
-        self.trade_logger = TradeLogger()
+        self.trade_logger = TradeLogger(filename=trade_log_path)
         self.token_fees = {} # token_id -> {"rate": float, "exp": int}
         self.token_pairs = {} # token_id -> matching_token_id (YES <-> NO)
         self.avg_cost = {} # token_id -> float (weighted average entry)
         self.entry_timestamps = {} # token_id -> float
+        
+        # Resume state from CSV if it exists
+        self._load_state(trade_log_path)
+
+    def _load_state(self, path):
+        """Loads balance and inventory from the last known state in CSV."""
+        if not os.path.exists(path):
+            return
+            
+        try:
+            import pandas as pd
+            df = pd.read_csv(path)
+            if df.empty:
+                return
+                
+            # Latest balance
+            self.virtual_balance = float(df['VirtualBalance'].iloc[-1])
+            
+            # Reconstruct Inventory
+            for _, row in df.iterrows():
+                token = str(row['TokenID'])
+                size = float(row['Size'])
+                side = str(row['Side']).upper()
+                
+                if side in ('BUY', 'MINT'):
+                    self.positions[token] = self.positions.get(token, 0.0) + size
+                elif side in ('SELL', 'UNMINT'):
+                    self.positions[token] = self.positions.get(token, 0.0) - size
+            
+            # Clean up zero positions
+            self.positions = {k: v for k, v in self.positions.items() if abs(v) > 0.001}
+            logger.info(f"[TRACKER] Resumed state: ${self.virtual_balance:.2f} USDC, {len(self.positions)} active positions.")
+        except Exception as e:
+            logger.error(f"Failed to resume OrderTracker state: {e}")
 
 
     def set_token_pair(self, t1, t2):
@@ -52,6 +87,11 @@ class OrderTracker:
             self.positions[token_id] -= common
             self.positions[match_id] -= common
             self.virtual_balance += common
+            
+            # Log the UNMINT event for both sides to keep the CSV synchronized
+            self.trade_logger.log_event(token_id, "UNMINT", 1.0, common, 0.0, self.virtual_balance)
+            self.trade_logger.log_event(match_id, "UNMINT", 1.0, common, 0.0, self.virtual_balance)
+            
             logger.info(f"[PAPER] UNMINT: Redeemed {common:.2f} pairs for ${common:.2f} USDC.")
 
     def get_collateral_ratio(self):
@@ -273,6 +313,9 @@ class OrderTracker:
                         match_id = self.token_pairs.get(token_id)
                         if match_id:
                             self.positions[match_id] = self.positions.get(match_id, 0.0) + short_size
+                            # Log the MINT event for BOTH sides to ensure state reconstruction accuracy
+                            self.trade_logger.log_event(token_id, "MINT", 1.0, short_size, 0.0, self.virtual_balance)
+                            self.trade_logger.log_event(match_id, "MINT", 1.0, short_size, 0.0, self.virtual_balance)
                             logger.info(f"[PAPER] MINT: Locked $1.00 USDC to mint 1 share of {token_id} and {match_id}.")
                         
                         # Artificially bump position so subtraction works seamlessly

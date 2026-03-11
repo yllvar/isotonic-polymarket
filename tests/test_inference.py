@@ -23,47 +23,46 @@ def base_features():
     }
 
 def test_inference_basic(base_features):
-    model = PolymarketModel(MockModel(fixed_prob=0.6))
-    res = model.predict_edge(base_features, market_price=0.5)
+    model = PolymarketModel(MockModel(fixed_prob=0.7)) # Increased to clear 0.10 threshold
+    res = model.predict_edge(base_features, market_price=0.5, is_yes=True)
     
     assert res is not None
-    assert res["model_prob"] == 0.6
-    assert res["edge_bps"] == 1000.0  # (0.6 - 0.5) * 10000 = 1000
+    assert res["model_prob"] == 0.7
+    assert res["edge_bps"] == 2000.0  # (0.7 - 0.5) * 10000 = 2000
     assert res["signal"] == "BUY_YES"
-    # kelly = edge / (p * (1-p)) = 0.1 / (0.5 * 0.5) = 0.1 / 0.25 = 0.4. Capped at 0.25.
-    assert res["kelly_size"] == 0.25
+    # kelly = edge / (p * (1-p)) = 0.2 / (0.5 * 0.5) = 0.2 / 0.25 = 0.8. Capped at 0.05 (MAX_KELLY_FRACTION).
+    assert res["kelly_size"] == 0.05
 
 def test_inference_no_features():
     model = PolymarketModel(MockModel())
     assert model.predict_edge(None, 0.5) is None
 
 def test_inference_buy_no(base_features):
-    model = PolymarketModel(MockModel(fixed_prob=0.4))
-    res = model.predict_edge(base_features, market_price=0.5)
+    model = PolymarketModel(MockModel(fixed_prob=0.3)) # Prob(YES)=0.3, Price=0.5 -> Edge=-0.2
+    res = model.predict_edge(base_features, market_price=0.5, is_yes=True)
     assert res["signal"] == "BUY_NO"
-    assert res["edge_bps"] == -1000.0
+    assert res["edge_bps"] == -2000.0
 
 def test_inference_no_trade(base_features):
-    model = PolymarketModel(MockModel(fixed_prob=0.51))
-    res = model.predict_edge(base_features, market_price=0.5)
-    # Edge is 0.01, which is not > 0.02.
+    model = PolymarketModel(MockModel(fixed_prob=0.55)) # Edge=0.05 < 0.10 threshold
+    res = model.predict_edge(base_features, market_price=0.5, is_yes=True)
     assert res["signal"] == "NO_TRADE"
 
 def test_kelly_edge_cases(base_features):
     model = PolymarketModel(MockModel(fixed_prob=0.8))
     
-    # 1. Negative edge properly converts to Kelly fraction up to 0.25 (BUY_NO logic)
+    # 1. Negative edge properly converts to Kelly fraction up to 0.05 (BUY_NO logic)
     model.model.fixed_prob = 0.2
-    res = model.predict_edge(base_features, market_price=0.5)
-    assert res["kelly_size"] == 0.25 # edge is -0.3, so kelly is 1.2, capped to 0.25.
+    res = model.predict_edge(base_features, market_price=0.5, is_yes=True)
+    assert res["kelly_size"] == 0.05 # edge is -0.3, so kelly is 1.2, capped to 0.05.
 
     # 2. Market price = 1 (deterministic, div by zero check)
     model.model.fixed_prob = 0.9
-    res = model.predict_edge(base_features, market_price=1.0)
+    res = model.predict_edge(base_features, market_price=1.0, is_yes=True)
     assert res["kelly_size"] == 0.0
     
     # 3. Market price = 0
-    res = model.predict_edge(base_features, market_price=0.0)
+    res = model.predict_edge(base_features, market_price=0.0, is_yes=True)
     assert res["kelly_size"] == 0.0
 
 def test_fallback_exception(base_features):
@@ -73,7 +72,9 @@ def test_fallback_exception(base_features):
             raise NotFittedError("Not fitted")
             
     model = PolymarketModel(ExceptionModel())
-    res = model.predict_edge(base_features, market_price=0.5)
-    # the code falls back to prob=0.5
-    assert res["model_prob"] == 0.5
+    # Test fallback for price 0.3
+    res = model.predict_edge(base_features, market_price=0.3, is_yes=True)
+    # the code falls back to prob=market_price=0.3
+    assert res["model_prob"] == 0.3
     assert res["signal"] == "NO_TRADE"
+    assert res["edge_bps"] == 0.0

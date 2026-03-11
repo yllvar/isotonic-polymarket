@@ -198,7 +198,6 @@ class OrderManager:
             return
 
         kelly = min(edge_result["kelly_size"], MAX_KELLY_FRACTION)
-        kelly = min(edge_result["kelly_size"], MAX_KELLY_FRACTION)
         trade_usd_amount = available_capital * kelly        
         # Polymarket sizes are ordered in terms of shares, not raw USDC
         price = edge_result["market_price"]
@@ -214,6 +213,11 @@ class OrderManager:
         """Forwards orderbook updates to internal matching engine if initialized."""
         if self.client is None and getattr(self, "tracker", None):
             self.tracker.process_tick(token_id, book)
+
+    def set_token_fee_config(self, token_id, fee_type):
+        """Configures fee model for a specific token in paper trading."""
+        if self.tracker:
+            self.tracker.set_token_fee_config(token_id, fee_type)
 
     def set_token_pair(self, t1, t2):
         """Registers a complementary token pair for synthetic minting/unminting."""
@@ -256,3 +260,18 @@ class OrderManager:
         # to ensure it crosses the spread and fills.
         logger.warning(f"[{label}] Triggering exit for {pct*100}% of {token_id} ({exit_size:.2f} shares)")
         await self.place_order(token_id, "SELL", 0.01, exit_size)
+
+    async def redeem_positions(self, token_id):
+        """
+        Manually triggers the Redemption/Merge process for a token pair.
+        In Paper mode, this happens instantly in the tracker.
+        In Live mode, this would initiate a blockchain transaction.
+        """
+        if not self.tracker:
+            # Placeholder for Live redemption logic (mergePositions)
+            logger.info(f"[LIVE] Redemption check for {token_id} requested.")
+            return
+            
+        # Paper mode: OrderTracker already has a internal _unmint_if_possible, 
+        # but we expose it here to force a manual redemption if needed by the worker.
+        self.tracker._unmint_if_possible(token_id)

@@ -46,8 +46,9 @@ class IsotonicEdgeStrategy:
         # Cache for latest edge results (to support Stale Signal detection)
         self.latest_edge = {t: None for t in tokens}
         
-        # Start the proactive Risk Guard loop
+        # Start background loops
         asyncio.create_task(self.risk_guard_loop())
+        asyncio.create_task(self.redemption_loop())
 
     def reload_model(self):
         """Triggered automatically via callback when 425 downtime successfully performs a background retraining."""
@@ -140,7 +141,6 @@ class IsotonicEdgeStrategy:
                         await self.order_manager.close_position(token, pct=1.0, label="STOP_LOSS")
                         continue
                         
-                    # 3. Stale Signal (Age > 1hr AND Edge < 2%)
                     if stats["age_seconds"] >= 3600:
                         edge_res = self.latest_edge.get(token)
                         edge_bps = abs(edge_res["edge_bps"]) if edge_res else 0
@@ -151,3 +151,38 @@ class IsotonicEdgeStrategy:
                 break
             except Exception as e:
                 logger.error(f"Error in Risk Guard loop: {e}")
+
+    async def redemption_loop(self):
+        """
+        Background worker that periodically checks for YES/NO pairs to unmint/merge.
+        This reclaims USDC capital locked in complementary tokens.
+        """
+        logger.info("Liquidity Redemption loop started.")
+        while True:
+            try:
+                await asyncio.sleep(60) # Run every minute
+                
+                if not self.order_manager.tracker:
+                    continue
+                    
+                # We iterate over the ENTIRE inventory, not just active tokens
+                # to ensure we reclaim cash from old/inactive markets.
+                inventory_tokens = list(self.order_manager.tracker.positions.keys())
+                
+                seen_pairs = set()
+                for token in inventory_tokens:
+                    if token in seen_pairs:
+                        continue
+                        
+                    # Trigger redemption check (OrderManager will decide if it can unmint)
+                    await self.order_manager.redeem_positions(token)
+                    
+                    # Track matched pairs to avoid double checking in this tick
+                    match_id = self.order_manager.tracker.token_pairs.get(token)
+                    if match_id:
+                        seen_pairs.add(match_id)
+                        
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.error(f"Error in Redemption loop: {e}")

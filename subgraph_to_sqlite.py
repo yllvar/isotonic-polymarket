@@ -10,111 +10,128 @@ logger = logging.getLogger(__name__)
 
 GRAPHQL_URL = "https://api.goldsky.com/api/public/project_cl6mb8i9h0003e201j6li0diw/subgraphs/orderbook-subgraph/0.0.1/gn"
 
-def harvest_historical_executions(target_records=5000):
+def harvest_historical_executions(target_records=5000, token_ids=None):
     """
     Pulls recent exact matches from Polymarket's Polygon Smart Contracts (via Goldsky)
     and dumps them directly into the SQLite temporal execution table.
+    
+    If token_ids is provided, it attempts to prioritize or filter for those assets.
     """
+
     # Ensure tables exist
     init_db()
     conn = get_connection()
     cursor = conn.cursor()
     
+    # If no token_ids, we fall back to global scan
+    tokens_to_scan = token_ids if token_ids else [None]
     records_saved = 0
-    skip = 0
-    chunk_size = 1000
     
-    logger.info("Connecting to Goldsky Orderbook Subgraph...")
+    logger.info(f"Connecting to Goldsky Orderbook Subgraph (Target: {target_records} records)...")
     
-    while records_saved < target_records:
-        query = f"""
-        query {{
-          ordersMatchedEvents(first: {chunk_size}, skip: {skip}, orderBy: timestamp, orderDirection: desc) {{
-            id
-            timestamp
-            makerAssetID
-            takerAssetID
-            makerAmountFilled
-            takerAmountFilled
-          }}
-        }}
-        """
+    for t_id in tokens_to_scan:
+        if records_saved >= target_records: break
         
-        try:
-            response = requests.post(
-                GRAPHQL_URL,
-                json={"query": query},
-                headers={"Content-Type": "application/json"},
-                timeout=15
-            )
-            response.raise_for_status()
+        skip = 0
+        chunk_size = 1000
+        token_records = 0
+        limit_per_token = target_records // len(tokens_to_scan) if token_ids else target_records
+
+        logger.info(f"Harvesting for token: {t_id if t_id else 'GLOBAL'} (Limit: {limit_per_token})")
+        
+        while token_records < limit_per_token:
+            where_clause = ""
+            if t_id:
+                # Optimized single-token filter
+                where_clause = f'where: {{ takerAssetID: "{t_id}" }}'
+
+            query = f"""
+            query {{
+              ordersMatchedEvents(first: {chunk_size}, skip: {skip}, orderBy: timestamp, orderDirection: desc, {where_clause}) {{
+                id
+                timestamp
+                makerAssetID
+                takerAssetID
+                makerAmountFilled
+                takerAmountFilled
+              }}
+            }}
+            """
             
-            data = response.json()
-            events = data.get("data", {}).get("ordersMatchedEvents", [])
-            
-            if not events:
-                logger.info("Subgraph pagination exhausted.")
-                break
+            try:
+                response = requests.post(
+                    GRAPHQL_URL,
+                    json={"query": query},
+                    headers={"Content-Type": "application/json"},
+                    timeout=15
+                )
+                response.raise_for_status()
                 
-            batch_count = 0
-            for event in events:
-                event_id = event['id']
-                maker_asset = event['makerAssetID']
-                taker_asset = event['takerAssetID']
+                data = response.json()
+                events = data.get("data", {}).get("ordersMatchedEvents", [])
                 
-                # Filter for purely USDC quoted markets
-                if maker_asset != "0" and taker_asset != "0": continue
-                if maker_asset == "0" and taker_asset == "0": continue
-                
-                is_maker_usdc = (maker_asset == "0")
-                
-                try:
-                    maker_amt = float(event['makerAmountFilled'])
-                    taker_amt = float(event['takerAmountFilled'])
-                    
-                    if maker_amt <= 0 or taker_amt <= 0: continue
-                    
-                    if is_maker_usdc:
-                        usdc_amt = maker_amt
-                        share_amt = taker_amt
-                        token_id = taker_asset
-                    else:
-                        usdc_amt = taker_amt
-                        share_amt = maker_amt
-                        token_id = maker_asset
-                        
-                    # Calculate implied execution exact match price
-                    execution_price = usdc_amt / share_amt
-                    timestamp = float(event['timestamp']) # GraphQL returns unix seconds string
-                    
-                    # Sanity boundary checks
-                    if 0.001 <= execution_price <= 0.999:
-                        # Insert safely ignoring duplicates
-                        cursor.execute('''
-                            INSERT OR IGNORE INTO subgraph_executions 
-                            (id, timestamp, token_id, execution_price, size_usdc, size_shares)
-                            VALUES (?, ?, ?, ?, ?, ?)
-                        ''', (event_id, timestamp, token_id, execution_price, usdc_amt, share_amt))
-                        
-                        if cursor.rowcount > 0:
-                            batch_count += 1
-                            records_saved += 1
-                            
-                except Exception:
-                    pass
-                
-                if records_saved >= target_records:
+                if not events:
                     break
                     
-            conn.commit()
-            logger.info(f"Appended {batch_count} fresh subgraph labels to SQLite (Total: {records_saved})")
-            
-            skip += chunk_size
-            time.sleep(1) # Be nice to goldsky
-            
-        except Exception as e:
-            logger.error(f"Failed extracting subgraph chunk: {e}")
-            break
+                batch_count = 0
+                for event in events:
+                    event_id = event['id']
+                    maker_asset = event['makerAssetID']
+                    taker_asset = event['takerAssetID']
+                    
+                    if maker_asset != "0" and taker_asset != "0": continue
+                    if maker_asset == "0" and taker_asset == "0": continue
+                    
+                    is_maker_usdc = (maker_asset == "0")
+                    
+                    try:
+                        maker_amt = float(event['makerAmountFilled'])
+                        taker_amt = float(event['takerAmountFilled'])
+                        
+                        if maker_amt <= 0 or taker_amt <= 0: continue
+                        
+                        if is_maker_usdc:
+                            usdc_amt = maker_amt
+                            share_amt = taker_amt
+                            actual_token_id = taker_asset
+                        else:
+                            usdc_amt = taker_amt
+                            share_amt = maker_amt
+                            actual_token_id = maker_asset
+                            
+                        execution_price = usdc_amt / share_amt
+                        timestamp = float(event['timestamp'])
+                        
+                        if 0.001 <= execution_price <= 0.999:
+                            cursor.execute('''
+                                INSERT OR IGNORE INTO subgraph_executions 
+                                (id, timestamp, token_id, execution_price, size_usdc, size_shares)
+                                VALUES (?, ?, ?, ?, ?, ?)
+                            ''', (event_id, timestamp, actual_token_id, execution_price, usdc_amt, share_amt))
+                            
+                            if cursor.rowcount > 0:
+                                batch_count += 1
+                                records_saved += 1
+                                token_records += 1
+                                
+                    except Exception:
+                        pass
+                    
+                    if records_saved >= target_records or token_records >= limit_per_token:
+                        break
+                        
+                conn.commit()
+                if batch_count > 0:
+                    logger.info(f"Appended {batch_count} records for {t_id if t_id else 'GLOBAL'}. Total: {records_saved}")
+                
+                if len(events) < chunk_size: break
+                skip += chunk_size
+                time.sleep(0.5)
+                
+            except Exception as e:
+                logger.error(f"Failed extracting subgraph chunk for {t_id}: {e}")
+                break
+
             
     conn.close()
     logger.info(f"Finished Subgraph execution harvest. Total new labels stored: {records_saved}")

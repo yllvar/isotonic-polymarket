@@ -173,7 +173,7 @@ async def main():
             fills = len(tracker.filled_orders)
             logger.info("\n=== WALK-FORWARD BACKTEST SUMMARY ===")
             logger.info(f"Total simulated fills: {fills}")
-            logger.info(f"Start Virtual Bankroll: $1000.00")
+            logger.info(f"Start Virtual Bankroll: $100.00")
             logger.info(f"End Virtual Bankroll:   ${tracker.virtual_balance:.2f}")
             logger.info("=====================================\n")
             

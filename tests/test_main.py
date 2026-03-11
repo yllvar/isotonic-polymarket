@@ -13,9 +13,9 @@ def test_select_dynamic_markets_success():
         
         tokens = select_dynamic_markets()
         assert tokens == [
-            {"token_id": "tok1", "fee_type": "crypto", "question": "q1"},
-            {"token_id": "tok2", "fee_type": "crypto", "question": "q1"},
-            {"token_id": "tok3", "fee_type": "sports", "question": "q2"},
+            {"token_id": "tok1", "fee_type": "crypto", "is_yes": True, "match_token_id": "tok2", "question": "q1"},
+            {"token_id": "tok2", "fee_type": "crypto", "is_yes": False, "match_token_id": "tok1", "question": "q1"},
+            {"token_id": "tok3", "fee_type": "sports", "is_yes": True, "question": "q2"},
         ]
 
 def test_select_dynamic_markets_dict_success():
@@ -30,8 +30,8 @@ def test_select_dynamic_markets_dict_success():
         
         tokens = select_dynamic_markets()
         assert tokens == [
-            {"token_id": "tok1", "fee_type": "crypto", "question": "q1"},
-            {"token_id": "tok2", "fee_type": "crypto", "question": "q1"},
+            {"token_id": "tok1", "fee_type": "crypto", "is_yes": True, "match_token_id": "tok2", "question": "q1"},
+            {"token_id": "tok2", "fee_type": "crypto", "is_yes": False, "match_token_id": "tok1", "question": "q1"},
         ]
 
 def test_select_dynamic_markets_fallback():

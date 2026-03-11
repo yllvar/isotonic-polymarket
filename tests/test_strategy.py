@@ -29,8 +29,8 @@ class MockQueue:
 
 @pytest.mark.asyncio
 async def test_strategy_insufficient_data():
-    tokens = ["token1"]
-    strategy = IsotonicEdgeStrategy(MockModel(), tokens, MockQueue())
+    markets_meta = [{"token_id": "token1", "fee_type": "crypto", "is_yes": True}]
+    strategy = IsotonicEdgeStrategy(MockModel(), markets_meta, MockQueue())
     strategy.order_manager = MockOrderManager()
     
     ob = OrderBook("token1")
@@ -42,10 +42,10 @@ async def test_strategy_insufficient_data():
 
 @pytest.mark.asyncio
 async def test_strategy_execution():
-    tokens = ["token1"]
+    markets_meta = [{"token_id": "token1", "fee_type": "crypto", "is_yes": True}]
     # Provide a mock queue with sentiment update
     queue = MockQueue(item={"token1": 0.05})
-    strategy = IsotonicEdgeStrategy(MockModel(), tokens, queue)
+    strategy = IsotonicEdgeStrategy(MockModel(), markets_meta, queue)
     strategy.order_manager = MockOrderManager()
     
     ob = OrderBook("token1")

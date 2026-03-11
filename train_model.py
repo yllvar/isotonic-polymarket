@@ -96,11 +96,13 @@ def train_and_save():
         
     df = engineer_features(mids, spreads, sentiments)
     
-    # We predict if the price will be higher 10 ticks into the future
-    future_returns = df["mid"].shift(-10) - df["mid"]
+    # We predict if the price will be higher 2 ticks into the future (~60s at 30s snap rate)
+    future_returns = df["mid"].shift(-2) - df["mid"]
+
     # Drop NaNs created by shifting
-    df = df.iloc[:-10]
-    future_returns = future_returns.iloc[:-10]
+    df = df.iloc[:-2]
+    future_returns = future_returns.iloc[:-2]
+
     
     labels = (future_returns > 0).astype(int)
     

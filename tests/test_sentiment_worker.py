@@ -3,8 +3,14 @@ import time
 from models.sentiment_worker import SentimentWorker
 import multiprocessing as mp
 
+from unittest.mock import patch
+
 def test_sentiment_worker_lifecycle():
-    worker = SentimentWorker({"token1": "q1"})
+    with patch("requests.get") as mock_get:
+        mock_get.return_value.text = "<rss><channel><item><title>Mock News</title></item></channel></rss>"
+        mock_get.return_value.status_code = 200
+        
+        worker = SentimentWorker({"token1": "q1"})
     
     # Assert initialized values
     # We won't actually start the process to avoid hanging tests,

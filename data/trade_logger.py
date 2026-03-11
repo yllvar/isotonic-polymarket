@@ -17,15 +17,31 @@ class TradeLogger:
 
     def log_trade(self, order, virtual_balance):
         """Append a newly filled limit order to the CSV"""
+        self.log_event(
+            order.get("token_id"),
+            order.get("side"),
+            order.get("fill_price"),
+            order.get("actual_size", order.get("size")),
+            order.get("fee_usdc", 0.0),
+            virtual_balance,
+            order.get("id"),
+            order.get("fill_time")
+        )
+
+    def log_event(self, token_id, side, price, size, fee, balance, order_id=None, timestamp=None):
+        """Generic event logger for MINT, UNMINT, and regular trades."""
+        import time
+        if timestamp is None: timestamp = time.time()
+        
         with open(self.filename, "a", newline='') as f:
             writer = csv.writer(f)
             writer.writerow([
-                order.get("fill_time"),
-                order.get("id"),
-                order.get("token_id"),
-                order.get("side"),
-                order.get("fill_price"),
-                order.get("actual_size", order.get("size")),
-                order.get("fee_usdc", 0.0),
-                virtual_balance
+                timestamp,
+                order_id or "internal",
+                token_id,
+                side,
+                price,
+                size,
+                fee,
+                balance
             ])

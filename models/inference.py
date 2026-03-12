@@ -19,6 +19,8 @@ class PolymarketModel:
             return None
           
         feature_vector = np.array([[
+            features_dict["mid"],
+            features_dict["spread"],
             features_dict["momentum_5"],
             features_dict["momentum_20"],
             features_dict["vol_10"],
@@ -26,7 +28,7 @@ class PolymarketModel:
             features_dict["mean_revert"],
             features_dict["rsi"],
             sentiment_score
-        ]])
+        ]], dtype=np.float32)
         
         try:
             model_prob = self.model.predict_proba(feature_vector)[0, 1]

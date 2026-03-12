@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import time
 import websockets
 from core.config import POLY_WS_API
 
@@ -49,6 +50,7 @@ class PolyWebsocketClient:
         self.books = {token: OrderBook(token) for token in tokens}
         self.ws_url = POLY_WS_API
         self.running = False
+        self.last_heartbeat = time.time()
 
     async def connect(self):
         self.running = True
@@ -69,6 +71,7 @@ class PolyWebsocketClient:
                     logger.info("Subscribed to market updates")
                     
                     async for message in websocket:
+                        self.last_heartbeat = time.time()
                         if not self.running:
                             break
                             

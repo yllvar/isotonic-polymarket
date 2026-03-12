@@ -15,6 +15,8 @@ MODEL_PATH = os.getenv("MODEL_PATH", "")
 MAX_KELLY_FRACTION = float(os.getenv("MAX_KELLY_FRACTION", "0.05"))
 MIN_SIGNAL_EDGE = float(os.getenv("MIN_SIGNAL_EDGE", "0.10")) # 10% / 1000 bps
 MAX_COLLATERAL_RATIO = float(os.getenv("MAX_COLLATERAL_RATIO", "0.40")) # 40% cap
+MAX_EDGE_BPS = float(os.getenv("MAX_EDGE_BPS", "3000"))  # 30% = 3000 bps hard cap on edge signals
+MAX_POSITION_SHARES = float(os.getenv("MAX_POSITION_SHARES", "50"))  # Max shares per token
 POLY_API_KEY = os.getenv("POLY_API_KEY", "")
 POLY_API_SECRET = os.getenv("POLY_API_SECRET", "")
 POLY_API_PASSPHRASE = os.getenv("POLY_API_PASSPHRASE", "")

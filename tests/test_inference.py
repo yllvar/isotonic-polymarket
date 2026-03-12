@@ -44,7 +44,7 @@ def test_inference_buy_no(base_features):
     assert res["edge_bps"] == -2000.0
 
 def test_inference_no_trade(base_features):
-    model = PolymarketModel(MockModel(fixed_prob=0.55)) # Edge=0.05 < 0.10 threshold
+    model = PolymarketModel(MockModel(fixed_prob=0.53)) # Edge=0.03 < MIN_SIGNAL_EDGE threshold
     res = model.predict_edge(base_features, market_price=0.5, is_yes=True)
     assert res["signal"] == "NO_TRADE"
 
@@ -78,3 +78,35 @@ def test_fallback_exception(base_features):
     assert res["model_prob"] == 0.3
     assert res["signal"] == "NO_TRADE"
     assert res["edge_bps"] == 0.0
+
+def test_extreme_edge_clamped(base_features):
+    """
+    Bug 2 regression: extreme model probabilities (edge > 3000 bps)
+    must be clamped to NO_TRADE as a safety guardrail.
+    
+    A model outputting prob=0.98 against market_price=0.48 creates
+    edge = 5000 bps, which exceeds the MAX_EDGE_BPS=3000 cap.
+    """
+    model = PolymarketModel(MockModel(fixed_prob=0.98))
+    res = model.predict_edge(base_features, market_price=0.48, is_yes=True)
+    
+    # The edge_bps should be reported truthfully
+    assert abs(res["edge_bps"]) > 3000, (
+        f"Expected extreme edge > 3000 bps, got {res['edge_bps']}"
+    )
+    # But the signal should be forced to NO_TRADE
+    assert res["signal"] == "NO_TRADE", (
+        f"Extreme edge should be clamped to NO_TRADE, got {res['signal']}"
+    )
+    # Kelly should be zeroed out for clamped signals
+    assert res["kelly_size"] == 0.0
+
+def test_moderate_edge_passes(base_features):
+    """
+    Edges within the 1000-3000 bps band should still produce valid signals.
+    """
+    # prob=0.70, market=0.50 => edge=2000 bps (within allowed band)
+    model = PolymarketModel(MockModel(fixed_prob=0.70))
+    res = model.predict_edge(base_features, market_price=0.50, is_yes=True)
+    assert res["signal"] == "BUY_YES"
+    assert 1000 < res["edge_bps"] <= 3000

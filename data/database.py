@@ -35,7 +35,6 @@ def init_db():
     )
     ''')
     
-    # TABLE 2: Official Subgraph Trade Executions (The ML 'Labels')
     cursor.execute('''
     CREATE TABLE IF NOT EXISTS subgraph_executions (
         id TEXT PRIMARY KEY, -- Goldsky Event ID guarantees uniqueness
@@ -44,6 +43,15 @@ def init_db():
         execution_price REAL NOT NULL,
         size_usdc REAL NOT NULL,
         size_shares REAL NOT NULL
+    )
+    ''')
+
+    # TABLE 3: Market Settlement Outcomes
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS settlements (
+        condition_id TEXT PRIMARY KEY,
+        timestamp REAL NOT NULL,
+        outcome_price REAL NOT NULL -- 1.0 for Yes won, 0.0 for No won
     )
     ''')
     

@@ -52,3 +52,42 @@ async def test_order_manager_trade_signal_handling(mock_clob):
         with patch.object(om, "get_usdc_balance", return_value=0.0):
             await om.execute_trade_signal("token1", edge_result_valid)
             mock_place.assert_not_called()
+
+@pytest.mark.asyncio
+async def test_position_limit_enforced():
+    """
+    Fix 3 regression: BUY orders should be blocked when the current
+    position >= MAX_POSITION_SHARES (default 50).
+    """
+    om = OrderManager()
+    # Manually set position to the cap
+    om.tracker.positions["tok1"] = 50.0
+    
+    with patch.object(om, "place_order") as mock_place:
+        with patch.object(om, "get_usdc_balance", return_value=1000.0):
+            edge_result = {
+                "signal": "BUY_YES",
+                "kelly_size": 0.05,
+                "market_price": 0.5
+            }
+            await om.execute_trade_signal("tok1", edge_result)
+            mock_place.assert_not_called()
+
+@pytest.mark.asyncio
+async def test_position_limit_allows_sell():
+    """
+    Position limit should NOT block SELL orders (closing positions).
+    """
+    om = OrderManager()
+    om.tracker.positions["tok1"] = 50.0
+    
+    with patch.object(om, "place_order") as mock_place:
+        with patch.object(om, "get_usdc_balance", return_value=1000.0):
+            edge_result = {
+                "signal": "BUY_NO",  # This maps to SELL
+                "kelly_size": 0.05,
+                "market_price": 0.5
+            }
+            await om.execute_trade_signal("tok1", edge_result)
+            # SELL should NOT be blocked by position limit
+            mock_place.assert_called_once()

@@ -15,6 +15,7 @@ class IncrementalFeatures:
         self.mids = deque(maxlen=30)
         self.spreads = deque(maxlen=50)
         self.diffs = deque(maxlen=14)
+        self.last_mid = 0.0
         
     def update(self, mid, spread):
         """
@@ -26,6 +27,7 @@ class IncrementalFeatures:
             
         self.mids.append(mid)
         self.spreads.append(spread)
+        self.last_mid = mid
         
         # We need enough data to calculate all features.
         # Minimum needed: 50 spreads, 30 mids, 14 diffs.

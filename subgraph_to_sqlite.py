@@ -136,5 +136,68 @@ def harvest_historical_executions(target_records=5000, token_ids=None):
     conn.close()
     logger.info(f"Finished Subgraph execution harvest. Total new labels stored: {records_saved}")
 
+def harvest_settlements(limit=100):
+    """
+    Fetches closed markets from Gamma API to record their final settlement prices.
+    """
+    init_db()
+    conn = get_connection()
+    cursor = conn.cursor()
+    
+    logger.info(f"Fetching {limit} closed markets from Gamma API for settlements...")
+    try:
+        res = requests.get(f"https://gamma-api.polymarket.com/markets?closed=true&limit={limit}", timeout=15)
+        res.raise_for_status()
+        markets = res.json()
+        
+        saved = 0
+        for m in markets:
+            cond_id = m.get("conditionId")
+            if not cond_id: continue
+            
+            closed_time_str = m.get("closedTime")
+            if not closed_time_str: continue
+            
+            try:
+                # Handle various ISO formats
+                from dateutil import parser
+                dt = parser.parse(closed_time_str)
+                timestamp = dt.timestamp()
+                
+                # In binary markets, outcomePrices are [YES_PRICE, NO_PRICE]
+                prices_str = m.get("outcomePrices", "[]")
+                prices = json.loads(prices_str)
+                
+                # We record the settlement per condition
+                # If YES won, outcome_price=1.0. If NO won, outcome_price=0.0.
+                # Actually, the 'settlements' table we created stores outcome_price.
+                # In our OrderTracker, we payout YES if outcome_price=1.0.
+                
+                if len(prices) >= 2:
+                    yes_win_price = float(prices[0])
+                    # We normalize to 1.0 or 0.0 for deterministic benching
+                    final_outcome = 1.0 if yes_win_price > 0.5 else 0.0
+                    
+                    cursor.execute('''
+                        INSERT OR IGNORE INTO settlements (condition_id, timestamp, outcome_price)
+                        VALUES (?, ?, ?)
+                    ''', (cond_id, timestamp, final_outcome))
+                    
+                    if cursor.rowcount > 0:
+                        saved += 1
+            except Exception as e:
+                logger.warning(f"Failed to parse settlement for {cond_id}: {e}")
+                
+        conn.commit()
+        logger.info(f"Stored {saved} new settlement outcomes.")
+    except Exception as e:
+        logger.error(f"Failed to harvest settlements: {e}")
+    finally:
+        conn.close()
+
 if __name__ == "__main__":
-    harvest_historical_executions(5000)
+    import sys
+    if len(sys.argv) > 1 and sys.argv[1] == "settlements":
+        harvest_settlements(200)
+    else:
+        harvest_historical_executions(5000)

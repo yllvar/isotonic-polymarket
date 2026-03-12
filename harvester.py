@@ -12,6 +12,7 @@ from core.config import setup_logging
 from data.websocket_client import PolyWebsocketClient
 from models.sentiment_worker import SentimentWorker
 from data.database import init_db, get_connection
+from core.utils import select_dynamic_markets
 
 logger = logging.getLogger(__name__)
 
@@ -101,10 +102,12 @@ async def start_pipeline():
     setup_logging()
     
     # Bootstrap live market context mapped to their exact context strings
-    market_context_dict = select_dynamic_tokens()
-    if not market_context_dict:
+    markets_meta = select_dynamic_markets()
+    if not markets_meta:
         logger.error("No active markets found to harvest.")
         return
+        
+    market_context_dict = {m["token_id"]: m.get("question", "crypto") for m in markets_meta}
         
     tokens = list(market_context_dict.keys())
     logger.info(f"Harvester initializing sequence for {len(tokens)} highly active markets.")

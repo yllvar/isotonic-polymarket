@@ -1,6 +1,7 @@
 import logging
 import asyncio
 import time
+from decimal import Decimal
 import os
 from py_clob_client.client import ClobClient
 from py_clob_client.clob_types import OrderArgs, OrderType, ApiCreds
@@ -10,7 +11,8 @@ logger = logging.getLogger(__name__)
 from execution.order_tracker import OrderTracker
 from core.config import (
     WALLET_ADDRESS, PRIVATE_KEY, PAPER_TRADE, MAX_KELLY_FRACTION,
-    POLY_API_KEY, POLY_API_SECRET, POLY_API_PASSPHRASE, MAX_COLLATERAL_RATIO
+    POLY_API_KEY, POLY_API_SECRET, POLY_API_PASSPHRASE, MAX_COLLATERAL_RATIO,
+    MAX_POSITION_SHARES
 )
 
 class OrderManager:
@@ -27,7 +29,7 @@ class OrderManager:
         if PAPER_TRADE:
             logger.warning("Initializing OrderManager in PAPER TRADING mode.")
             self.client = None
-            self.tracker = OrderTracker()
+            self.tracker = OrderTracker(load_state=(not os.getenv("BENCH_MODE")))
         elif self.wallet_address and self.private_key:
             logger.info(f"OrderManager configured with wallet: {self.wallet_address[:8]}...")
             try:
@@ -106,12 +108,12 @@ class OrderManager:
         finally:
             self._is_training = False
         
-    async def place_order(self, token_id, side, price, size):
+    async def place_order(self, token_id, side, price, size, current_time=None):
         logger.info(f"Placing order: {side} {size} of {token_id} at {price:.4f}")
         
         if not self.client:
             # Paper trading / mock execution via tracker
-            return self.tracker.add_order(token_id, side, price, size)
+            return self.tracker.add_order(token_id, side, price, size, current_time=current_time)
             
         try:
             # We must use asyncio.to_thread because py_clob_client HTTP requests are mostly synchronous 
@@ -168,7 +170,7 @@ class OrderManager:
             logger.error(f"Failed to fetch balance: {e}")
             return 0.0
 
-    async def execute_trade_signal(self, token_id, edge_result):
+    async def execute_trade_signal(self, token_id, edge_result, current_time=None):
         signal = edge_result["signal"]
         if signal == "NO_TRADE":
             return
@@ -191,28 +193,38 @@ class OrderManager:
             # Note: if existing_pos > 0 but < requested size, OrderTracker is already
             # smart enough to mint the remainder. We'll let it happen or scale here.
         
+        # Per-token position limit: prevent unlimited BUY accumulation
+        if side == "BUY" and self.tracker:
+            current_pos = self.tracker.positions.get(token_id, 0.0)
+            if current_pos >= MAX_POSITION_SHARES:
+                logger.warning(
+                    f"Position limit reached for {token_id[:20]}...: "
+                    f"{current_pos:.2f} >= {MAX_POSITION_SHARES}. Skipping BUY."
+                )
+                return
+
         # Dynamically size the trade based on real time capital availability
         available_capital = await self.get_usdc_balance()
         if available_capital <= 0:
             logger.warning("Insufficient USDC balance to execute trade.")
             return
 
-        kelly = min(edge_result["kelly_size"], MAX_KELLY_FRACTION)
+        kelly = Decimal(str(min(edge_result["kelly_size"], MAX_KELLY_FRACTION)))
         trade_usd_amount = available_capital * kelly        
         # Polymarket sizes are ordered in terms of shares, not raw USDC
-        price = edge_result["market_price"]
-        size = trade_usd_amount / price if price > 0 else 0
+        price = Decimal(str(edge_result["market_price"]))
+        size = float(trade_usd_amount / price) if price > 0 else 0
         
         # If size is too small, skip
         if size < 5:
             return
             
-        await self.place_order(token_id, side, price, size)
+        await self.place_order(token_id, side, price, size, current_time=current_time)
         
-    def process_tick(self, token_id, book):
+    def process_tick(self, token_id, book, current_time=None):
         """Forwards orderbook updates to internal matching engine if initialized."""
         if self.client is None and getattr(self, "tracker", None):
-            self.tracker.process_tick(token_id, book)
+            self.tracker.process_tick(token_id, book, current_time=current_time)
 
     def set_token_fee_config(self, token_id, fee_type):
         """Configures fee model for a specific token in paper trading."""
@@ -224,15 +236,17 @@ class OrderManager:
         if self.tracker:
             self.tracker.set_token_pair(t1, t2)
 
-    def get_position_stats(self, token_id):
+    def get_position_stats(self, token_id, current_time=None):
         """Returns {size, avg_cost, pnl_pct, age_seconds} for a token."""
         if not self.tracker:
             return None
             
+        if current_time is None: current_time = time.time()
+        
         size = self.tracker.positions.get(token_id, 0.0)
         avg_cost = self.tracker.avg_cost.get(token_id, 0.0)
-        entry_time = self.tracker.entry_timestamps.get(token_id, time.time())
-        age = time.time() - entry_time
+        entry_time = self.tracker.entry_timestamps.get(token_id, current_time)
+        age = current_time - entry_time
         
         return {
             "size": size,
@@ -240,9 +254,9 @@ class OrderManager:
             "age_seconds": age
         }
 
-    async def close_position(self, token_id, pct=1.0, label="RISK_EXIT"):
+    async def close_position(self, token_id, pct=1.0, label="RISK_EXIT", current_time=None):
         """Exits a percentage of an open position."""
-        stats = self.get_position_stats(token_id)
+        stats = self.get_position_stats(token_id, current_time=current_time)
         if not stats or stats["size"] <= 0:
             return
             
@@ -259,9 +273,9 @@ class OrderManager:
         # We'll use a dummy 'market' price for the limit order (e.g. 0.01 for SELL) 
         # to ensure it crosses the spread and fills.
         logger.warning(f"[{label}] Triggering exit for {pct*100}% of {token_id} ({exit_size:.2f} shares)")
-        await self.place_order(token_id, "SELL", 0.01, exit_size)
+        await self.place_order(token_id, "SELL", 0.01, exit_size, current_time=current_time)
 
-    async def redeem_positions(self, token_id):
+    async def redeem_positions(self, token_id, current_time=None):
         """
         Manually triggers the Redemption/Merge process for a token pair.
         In Paper mode, this happens instantly in the tracker.
@@ -274,4 +288,4 @@ class OrderManager:
             
         # Paper mode: OrderTracker already has a internal _unmint_if_possible, 
         # but we expose it here to force a manual redemption if needed by the worker.
-        self.tracker._unmint_if_possible(token_id)
+        self.tracker._unmint_if_possible(token_id, current_time=current_time)

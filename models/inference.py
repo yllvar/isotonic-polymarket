@@ -1,6 +1,9 @@
+import logging
 import numpy as np
 from sklearn.exceptions import NotFittedError
-from core.config import MAX_KELLY_FRACTION, MIN_SIGNAL_EDGE
+from core.config import MAX_KELLY_FRACTION, MIN_SIGNAL_EDGE, MAX_EDGE_BPS
+
+logger = logging.getLogger(__name__)
 
 class PolymarketModel:
     def __init__(self, model):
@@ -34,12 +37,29 @@ class PolymarketModel:
         # Fix: For NO tokens, Prob(NO) = 1 - Prob(Yes)
         effective_prob = model_prob if is_yes else (1 - model_prob)
         edge = effective_prob - market_price
+        edge_bps_val = round(edge * 10000, 1)
         
         if 0 < market_price < 1:
             kelly = abs(edge) / (market_price * (1 - market_price))
         else:
             kelly = 0
         kelly = max(0, min(kelly, MAX_KELLY_FRACTION))
+        
+        # Safety guardrail: clamp extreme edges to NO_TRADE.
+        # A degenerate isotonic model can produce near-constant probabilities
+        # that create phantom 4000+ bps edges on every market.
+        if abs(edge_bps_val) > MAX_EDGE_BPS:
+            logger.warning(
+                f"Edge sanity check failed: {edge_bps_val:.0f} bps > {MAX_EDGE_BPS:.0f} bps cap. "
+                f"model_prob={effective_prob:.4f} market_price={market_price:.4f}. Forcing NO_TRADE."
+            )
+            return {
+                "model_prob": round(effective_prob, 4),
+                "market_price": round(market_price, 4),
+                "edge_bps": edge_bps_val,
+                "signal": "NO_TRADE",
+                "kelly_size": 0.0
+            }
         
         if edge > MIN_SIGNAL_EDGE:
             signal = "BUY_YES"
@@ -51,7 +71,7 @@ class PolymarketModel:
         return {
             "model_prob": round(effective_prob, 4),
             "market_price": round(market_price, 4),
-            "edge_bps": round(edge * 10000, 1),
+            "edge_bps": edge_bps_val,
             "signal": signal,
             "kelly_size": round(kelly, 4)
         }

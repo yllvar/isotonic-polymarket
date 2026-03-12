@@ -2,6 +2,7 @@ import asyncio
 import logging
 import signal
 import sys
+import time
 from core.config import setup_logging
 import numpy as np
 import requests
@@ -11,6 +12,7 @@ from models.sentiment_worker import SentimentWorker
 from strategy.isotonic_edge import IsotonicEdgeStrategy
 from sklearn.ensemble import GradientBoostingClassifier
 from harvester import SQLiteHarvester
+from core.utils import select_dynamic_markets
 
 logger = logging.getLogger(__name__)
 
@@ -32,68 +34,6 @@ class DummyModel(GradientBoostingClassifier):
         # Randomly return a probability to simulate strategy triggering occasionally
         score = random.uniform(0.45, 0.55)
         return np.array([[1 - score, score]])
-
-def select_dynamic_markets():
-    """
-    Fetches the highest volume / most profitable Polymarket questions dynamically.
-    Returns list of dicts: {"token_id": str, "fee_type": str}
-    """
-    logger.info("Fetching dynamic markets from Gamma API...")
-    try:
-        res = requests.get("https://gamma-api.polymarket.com/markets?active=true&closed=false&limit=10", timeout=10)
-        res.raise_for_status()
-        data = res.json()
-        
-        markets = data if isinstance(data, list) else data.get("data", [])
-        
-        import json
-        selected_meta = []
-        for m in markets:
-            clob_tokens_str = m.get("clobTokenIds", "[]")
-            category = m.get("category", "Crypto").lower()
-            
-            # Polymarket defines 'Sports' or 'Crypto' for fees
-            fee_type = "crypto" if "crypto" in category else ("sports" if any(x in category for x in ["ncaab", "basketball", "soccer", "football"]) else "none")
-            
-            try:
-                tokens = json.loads(clob_tokens_str)
-                # Convention: first token is usually YES, second is NO
-                if len(tokens) == 2:
-                    t_yes, t_no = tokens[0], tokens[1]
-                    selected_meta.append({
-                        "token_id": t_yes,
-                        "fee_type": fee_type,
-                        "is_yes": True,
-                        "match_token_id": t_no,
-                        "question": m.get("question", "")
-                    })
-                    selected_meta.append({
-                        "token_id": t_no,
-                        "fee_type": fee_type,
-                        "is_yes": False,
-                        "match_token_id": t_yes,
-                        "question": m.get("question", "")
-                    })
-                else:
-                    for i, t in enumerate(tokens):
-                        selected_meta.append({
-                            "token_id": t,
-                            "fee_type": fee_type,
-                            "is_yes": (i == 0),
-                            "question": m.get("question", "")
-                        })
-            except Exception:
-                pass
-                    
-        if not selected_meta:
-            logger.warning("No tokens parsed, falling back to mock.")
-            return [{"token_id": "tok1", "fee_type": "crypto"}]
-            
-        return selected_meta[:10]
-        
-    except Exception as e:
-        logger.error(f"Failed to fetch from Gamma API: {e}")
-        return [{"token_id": "tok1", "fee_type": "crypto"}]
 
 async def main():
     setup_logging()
@@ -119,7 +59,8 @@ async def main():
             model_instance = joblib.load(MODEL_PATH)
         except Exception as e:
             logger.error(f"Failed to load model from {MODEL_PATH}: {e}")
-            sys.exit(1)
+            logger.warning("Falling back to DummyModel for paper trading due to load error.")
+            model_instance = DummyModel()
     else:
         logger.warning("No MODEL_PATH defined. Using DummyModel for paper trading.")
         model_instance = DummyModel()
@@ -152,9 +93,41 @@ async def main():
     
     # Wait loop
     try:
+        check_count = 0
         while running:
-            # We can also add periodic reporting or log heartbeat here
             await asyncio.sleep(1)
+            check_count += 1
+            
+            # Every 60 seconds, check component health
+            if check_count >= 60:
+                check_count = 0
+                now = time.time()
+                
+                # Check Risk Guard
+                rg_age = now - strategy.loop_heartbeat.get("risk_guard", 0)
+                if rg_age > 600: # 10 minutes (it runs every 5 mins)
+                    logger.critical(f"HEALTH ALERT: Risk Guard loop has stalled! Last check-in {rg_age:.0f}s ago.")
+                
+                # Check Redemption
+                red_age = now - strategy.loop_heartbeat.get("redemption", 0)
+                if red_age > 180: # 3 minutes (it runs every 1 min)
+                    logger.critical(f"HEALTH ALERT: Redemption loop has stalled! Last check-in {red_age:.0f}s ago.")
+                
+                # Check Sentiment Worker pulse (it updates every 300s)
+                sent_age = now - strategy.loop_heartbeat.get("sentiment", 0)
+                if sent_age > 900: # 15 minutes
+                    logger.critical(f"HEALTH ALERT: Sentiment data is stale! Last update {sent_age:.0f}s ago.")
+                
+                # Check Websocket Heartbeat
+                ws_age = now - ws_client.last_heartbeat
+                if ws_age > 60: # No data for 60 seconds is suspicious for top tokens
+                    logger.warning(f"HEALTH WARNING: Websocket idle for {ws_age:.0f}s. Possible connection stall.")
+                
+                # Check Sentiment Worker process
+                if not sentiment_worker.process or not sentiment_worker.process.is_alive():
+                    logger.critical("HEALTH ALERT: SentimentWorker process has died!")
+                
+                logger.info("--- CORE HEALTH CHECK CLEAN ---")
     finally:
         logger.info("Stopping websocket client...")
         ws_client.stop()

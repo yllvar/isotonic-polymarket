@@ -36,28 +36,17 @@ def load_from_sqlite():
     try:
         conn = sqlite3.connect(db_path)
         executions = pd.read_sql("SELECT timestamp, token_id, execution_price FROM subgraph_executions ORDER BY timestamp", conn)
-        snapshots = pd.read_sql("SELECT timestamp, token_id, spread, sentiment FROM l2_snapshots ORDER BY timestamp", conn)
+        snapshots = pd.read_sql("SELECT timestamp, token_id, mid_price, spread, sentiment FROM l2_snapshots ORDER BY timestamp", conn)
         conn.close()
         
-        if len(executions) < 100:
-            return None, None, None
-            
-        # If harvester hasn't accumulated enough snapshots to join yet, we fake them dynamically 
-        # so historical subgraph executions can still be used immediately.
-        if len(snapshots) < 100:
-            print(f"Found {len(executions)} Subgraph execution labels. Harvester hasn't run sufficiently, simulating L2 features.")
-            np.random.seed(42)
-            # The execution price is our ground truth
-            mids = executions['execution_price'].values 
-            spreads = np.clip(mids * 0.05, 0.005, 0.05)
-            sentiments = np.random.normal(0, 0.1, len(mids))
-            return mids, spreads, sentiments
+        if len(executions) < 100 or len(snapshots) < 100:
+            return None, None, None, None
             
         print(f"Loaded {len(executions)} labels and {len(snapshots)} snapshots. Performing Temporal JOIN...")
         snapshots.sort_values('timestamp', inplace=True)
         executions.sort_values('timestamp', inplace=True)
         
-        # Temporal AsOf Join: For each snapshot recorded, strictly pair it with the NEXT available execution price (future knowledge)
+        # Temporal AsOf Join: For each snapshot recorded, pair it with the NEXT available execution price (future ground truth)
         df = pd.merge_asof(
             snapshots,
             executions,
@@ -66,45 +55,45 @@ def load_from_sqlite():
             direction='forward',
             tolerance=1800 # 30 mins
         )
-        df.dropna(subset=['execution_price'], inplace=True)
+        # The 'execution_price' is our target label (what happened next on the tape)
+        # The 'mid_price' is our feature source (what we saw in the book)
+        df.dropna(subset=['execution_price', 'mid_price'], inplace=True)
         
         if len(df) < 100:
             print("Insufficient temporal overlap between Harvester and Subgraph. Falling back to simulation.")
-            return None, None, None
+            return None, None, None, None
             
-        print(f"Successfully joined {len(df)} live snapshots with Subgraph execution ground-truth.")
-        return df['execution_price'].values, df['spread'].values, df['sentiment'].values
+        print(f"Successfully joined {len(df)} live snapshots with Subgraph ground-truth.")
+        return df['mid_price'].values, df['spread'].values, df['sentiment'].values, df['execution_price'].values
         
     except Exception as e:
         print(f"Failed querying SQLite Data Lake: {e}")
-        return None, None, None
+        return None, None, None, None
 
 def train_and_save():
-    mids, spreads, sentiments = load_from_sqlite()
+    res = load_from_sqlite()
     
-    if mids is None:
-        print("Generating fully simulated historical pre-training dataset (SQLite empty)...")
-    
-
+    if res[0] is None:
+        print("Generating fully simulated historical pre-training dataset (SQLite empty or mismatch)...")
         np.random.seed(42)
         n_samples = 10000
-        
-        # Simulate a mean-reverting volatile market
         mids = np.clip(np.cumsum(np.random.normal(0, 0.05, n_samples)) + 0.5, 0.01, 0.99)
         spreads = np.abs(np.random.normal(0.02, 0.01, n_samples))
         sentiments = np.random.normal(0, 0.05, n_samples)
-        
+        targets = np.roll(mids, -2) # Future price is just shifted mid in simulation
+    else:
+        mids, spreads, sentiments, targets = res
+    
     df = engineer_features(mids, spreads, sentiments)
     
-    # We predict if the price will be higher 2 ticks into the future (~60s at 30s snap rate)
-    future_returns = df["mid"].shift(-2) - df["mid"]
-
-    # Drop NaNs created by shifting
-    df = df.iloc[:-2]
-    future_returns = future_returns.iloc[:-2]
-
+    # Target: Will the execution price (the tape) be higher than the mid price we see now?
+    # We use the 'targets' (subgraph execution price) paired with the 'mids' (snapshot price)
+    # Since load_from_sqlite already did a forward join, res[3][i] is the NEXT execution after res[0][i].
     
-    labels = (future_returns > 0).astype(int)
+    # To match engineer_features dropping rows (NaNs from rolling), we need to align labels
+    # engineer_features drops first 49 rows (due to spread_z rolling 50)
+    target_series = pd.Series(targets)
+    labels = (target_series.iloc[df.index] > df["mid"]).astype(int)
     
     # The order of features MUST MATCH incremental.py precisely
     # incremental.py produces: ["momentum_5", "momentum_20", "vol_10", "spread_z", "mean_revert", "rsi", "sentiment"]

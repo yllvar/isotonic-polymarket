@@ -1,6 +1,7 @@
 import logging
 import asyncio
 import time
+import traceback
 from features.incremental import IncrementalFeatures
 from models.inference import PolymarketModel
 from execution.order_manager import OrderManager
@@ -12,7 +13,7 @@ class IsotonicEdgeStrategy:
     Main strategy that glues together local orderbook events, incremental
     feature engineering, asynchronous sentiment fetching, and order execution.
     """
-    def __init__(self, model_path_or_model, markets_meta, sentiment_queue):
+    def __init__(self, model_path_or_model, markets_meta, sentiment_queue=None, is_bench=False, order_manager=None):
         import joblib
         from core.config import MODEL_PATH
         
@@ -27,7 +28,8 @@ class IsotonicEdgeStrategy:
         self.inference = PolymarketModel(model)
         self.feature_engines = {t: IncrementalFeatures(t) for t in tokens}
         self.sentiment_queue = sentiment_queue
-        self.order_manager = OrderManager()
+        self.is_bench = is_bench
+        self.order_manager = order_manager if order_manager else OrderManager()
         
         # Track which tokens are YES vs NO and link matching pairs. 
         self.token_is_yes = {}
@@ -37,7 +39,10 @@ class IsotonicEdgeStrategy:
             if m.get("match_token_id"):
                 self.order_manager.set_token_pair(t_id, m["match_token_id"])
         
-        # Bind the callback so OrderManager can order a brain-swap after 425 retraining
+        # Per-token trade cooldown to prevent spamming the book on every tick
+        self.last_order_time = {t: 0 for t in tokens}
+        
+        # Bind the callback so OrderManager can order a brain-swap after retraining
         self.order_manager.on_model_retrained_callback = self.reload_model
         
         # Cache for latest asynchronous sentiment scores
@@ -46,9 +51,17 @@ class IsotonicEdgeStrategy:
         # Cache for latest edge results (to support Stale Signal detection)
         self.latest_edge = {t: None for t in tokens}
         
-        # Start background loops
-        asyncio.create_task(self.risk_guard_loop())
-        asyncio.create_task(self.redemption_loop())
+        # Loop health monitoring
+        self.loop_heartbeat = {
+            "risk_guard": time.time(),
+            "redemption": time.time(),
+            "sentiment": time.time()
+        }
+        
+        # Start background loops if not in bench mode
+        if not self.is_bench:
+            asyncio.create_task(self.risk_guard_loop())
+            asyncio.create_task(self.redemption_loop())
 
     def reload_model(self):
         """Triggered automatically via callback when 425 downtime successfully performs a background retraining."""
@@ -67,6 +80,7 @@ class IsotonicEdgeStrategy:
         while True:
             try:
                 scores = self.sentiment_queue.get_nowait()
+                self.loop_heartbeat["sentiment"] = time.time()
                 for t, score in scores.items():
                     self.current_sentiment[t] = score
             except queue.Empty:
@@ -75,17 +89,20 @@ class IsotonicEdgeStrategy:
                 logger.error(f"Error reading sentiment queue: {e}")
                 break
 
-    async def on_market_update(self, token, orderbook):
+    async def on_market_update(self, token, orderbook, current_time=None):
         """
         Called every time a new websocket L2 update arrives.
         Executes in O(1) time without blocking the event loop.
         """
-        # 1. Update from out-of-band NLP model
-        self._update_sentiment()
+        # 1. Update from out-of-band NLP model (skip in bench if no queue)
+        if self.sentiment_queue:
+            self._update_sentiment()
+        
+        if current_time is None: current_time = time.time()
         
         # Cross virtual limit orders if running Walk-Forward Paper Trading engine
         if hasattr(self.order_manager, "process_tick"):
-            self.order_manager.process_tick(token, orderbook)
+            self.order_manager.process_tick(token, orderbook, current_time=current_time)
             
         mid = orderbook.mid
         spread = orderbook.spread
@@ -101,12 +118,49 @@ class IsotonicEdgeStrategy:
         
         # 3. Model Inference (GBM + Isotonic Calibration)
         edge_result = self.inference.predict_edge(features_dict, mid, sentiment, is_yes=is_yes)
+        
+        # 4. Hard-Coded Mean Reversion Overlay (Alpha Lean)
+        # Based on audit: mean_revert has -0.17 correlation with target returns.
+        # We apply a conservative 0.2x multiplier to the raw mean_revert deviation
+        # to calculate a 'Mean Reversion Edge' overlay.
+        mr_deviation = features_dict["mean_revert"]
+        mr_edge = -0.2 * mr_deviation # If price is 5c BELOW mean, add +1% edge.
+        
+        # Adjusted fields
+        if edge_result:
+            current_edge = edge_result["edge_bps"] / 10000.0
+            combined_edge = current_edge + mr_edge
+            
+            # 5. Safety Guardrails & Signal Update
+            from core.config import MIN_SIGNAL_EDGE, MAX_EDGE_BPS, MAX_KELLY_FRACTION
+            
+            # Re-cap the edge if MR overlay pushed it too far
+            if abs(combined_edge * 10000) > MAX_EDGE_BPS:
+                logger.debug(f"Combined edge for {token} ({combined_edge*10000:.0f} bps) exceeds safety cap. Clamping.")
+                combined_edge = (MAX_EDGE_BPS / 10000.0) if combined_edge > 0 else (-MAX_EDGE_BPS / 10000.0)
+
+            # Update signal based on combined absolute edge
+            if combined_edge > MIN_SIGNAL_EDGE:
+                edge_result["signal"] = "BUY_YES" if is_yes else "BUY_NO"
+            elif combined_edge < -MIN_SIGNAL_EDGE:
+                edge_result["signal"] = "BUY_NO" if is_yes else "BUY_YES"
+            else:
+                edge_result["signal"] = "NO_TRADE"
+                
+            edge_result["edge_bps"] = round(combined_edge * 10000, 1)
+            
+            if 0 < mid < 1:
+                new_kelly = abs(combined_edge) / (mid * (1 - mid))
+                edge_result["kelly_size"] = round(max(0, min(new_kelly, MAX_KELLY_FRACTION)), 4)
+        
         self.latest_edge[token] = edge_result
         
-        # 4. Trigger execution if we have an edge
+        # 6. Trigger execution with per-token cooldown (60s)
         if edge_result and edge_result["signal"] != "NO_TRADE":
-            logger.info(f"TRADE SIGNAL for {token}: {edge_result}")
-            await self.order_manager.execute_trade_signal(token, edge_result)
+            if current_time - self.last_order_time.get(token, 0) >= 60:
+                logger.info(f"TRADE SIGNAL for {token}: {edge_result}")
+                self.last_order_time[token] = current_time
+                await self.order_manager.execute_trade_signal(token, edge_result, current_time=current_time)
 
     async def risk_guard_loop(self):
         """
@@ -117,6 +171,7 @@ class IsotonicEdgeStrategy:
         while True:
             try:
                 await asyncio.sleep(300) # 5 minutes
+                self.loop_heartbeat["risk_guard"] = time.time()
                 
                 # Iterate over tokens we might have positions in
                 for token in list(self.feature_engines.keys()):
@@ -125,8 +180,13 @@ class IsotonicEdgeStrategy:
                         continue
                         
                     # Calculate unrealized PnL based on latest mid price
-                    curr_mid = self.feature_engines[token].last_mid
-                    if curr_mid == 0: continue
+                    # Use getattr to safely audit for missing attributes without crashing the loop
+                    engine = self.feature_engines[token]
+                    curr_mid = getattr(engine, "last_mid", 0.0)
+                    
+                    if curr_mid == 0:
+                        logger.debug(f"Skipping risk audit for {token}: No mid price received yet.")
+                        continue
                     
                     avg_cost = stats["avg_cost"]
                     pnl_pct = (curr_mid - avg_cost) / avg_cost if avg_cost > 0 else 0
@@ -150,7 +210,7 @@ class IsotonicEdgeStrategy:
             except asyncio.CancelledError:
                 break
             except Exception as e:
-                logger.error(f"Error in Risk Guard loop: {e}")
+                logger.error(f"CRITICAL: Error in Risk Guard loop: {e}\n{traceback.format_exc()}")
 
     async def redemption_loop(self):
         """
@@ -161,6 +221,7 @@ class IsotonicEdgeStrategy:
         while True:
             try:
                 await asyncio.sleep(60) # Run every minute
+                self.loop_heartbeat["redemption"] = time.time()
                 
                 if not self.order_manager.tracker:
                     continue
@@ -185,4 +246,4 @@ class IsotonicEdgeStrategy:
             except asyncio.CancelledError:
                 break
             except Exception as e:
-                logger.error(f"Error in Redemption loop: {e}")
+                logger.error(f"CRITICAL: Error in Redemption loop: {e}\n{traceback.format_exc()}")

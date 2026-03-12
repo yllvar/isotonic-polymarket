@@ -7,7 +7,7 @@ def test_hostile_market_flash_crash():
     Simulates a flash crash where liquidity completely vanishes on one side of the book,
     forcing the spread out to infinity or massive percentages.
     """
-    tracker = OrderTracker()
+    tracker = OrderTracker(load_state=False)
     tracker.set_token_fee_config("hostile_token", "crypto")
     
     # 1. Normal Market Conditions

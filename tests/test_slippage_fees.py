@@ -3,7 +3,7 @@ from execution.order_tracker import OrderTracker
 from data.websocket_client import OrderBook
 
 def test_fee_calculation():
-    tracker = OrderTracker()
+    tracker = OrderTracker(load_state=False)
     tracker.set_token_fee_config("tok_crypto", "crypto")
     
     # At p=0.5, C=100
@@ -18,40 +18,30 @@ def test_fee_calculation():
     assert abs(fee_sports - 0.2188) < 0.0001
 
 def test_slippage_fill():
-    tracker = OrderTracker()
-    tracker.set_token_fee_config("tok1", "none") # No fees for pure slippage test
+    """
+    With IOC semantics: an order fills against all matchable levels in one tick,
+    then is removed. The slippage is the weighted average across levels consumed.
+    """
+    tracker = OrderTracker(load_state=False)
+    tracker.set_token_fee_config("tok1", "none")  # No fees for pure slippage test
     
-    # Place a large BUY order at 0.60 for 200 shares
-    tracker.add_order("tok1", "BUY", 0.60, 200)
+    # Place a BUY order at 0.60 for 100 shares
+    tracker.add_order("tok1", "BUY", 0.60, 100)
     
     book = OrderBook("tok1")
-    # Depth: 
+    # Depth:
     # 50 shares at 0.55
     # 50 shares at 0.58
-    # 150 shares at 0.62 (should NOT fill)
+    # 150 shares at 0.62 (should NOT fill - above limit)
     book.asks = {0.55: 50, 0.58: 50, 0.62: 150}
     
     tracker.process_tick("tok1", book)
     
-    # The order should only partial fill or wait?
-    # Current implementation in process_tick says: 
-    # if (remaining_size < total_size * 0.01) it counts as full.
-    # Here remaining_size = 200 - 100 = 100. So it should stay pending.
-    assert len(tracker.pending_orders) == 1
+    # IOC: order fills 100 shares across two levels (50@0.55 + 50@0.58), then is removed
+    assert len(tracker.filled_orders) == 1
+    assert len(tracker.pending_orders) == 0  # IOC: removed after fill
     
-    # Now add more liquidity at 0.59 and assume previous liquidity was consumed
-    del book.asks[0.55]
-    del book.asks[0.58]
-    book.asks[0.59] = 150
-    tracker.process_tick("tok1", book)
-    
-    assert len(tracker.filled_orders) == 2
-    
-    fill_1 = tracker.filled_orders[0]
-    assert fill_1["actual_size"] == 100
-    # Avg for first fill: (50*0.55 + 50*0.58)/100 = 0.565
-    assert fill_1["fill_price"] == 0.565
-    
-    fill_2 = tracker.filled_orders[1]
-    assert fill_2["actual_size"] == 100
-    assert fill_2["fill_price"] == 0.59
+    fill = tracker.filled_orders[0]
+    assert fill["actual_size"] == 100
+    # Avg fill price: (50*0.55 + 50*0.58) / 100 = 0.565
+    assert fill["fill_price"] == 0.565

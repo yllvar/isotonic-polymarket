@@ -51,6 +51,7 @@ def select_dynamic_markets():
                     "fee_type": fee_type,
                     "is_yes": True,
                     "match_token_id": t_no,
+                    "condition_id": m.get("conditionId"),
                     "question": m.get("question", "")
                 })
                 selected_meta.append({
@@ -58,6 +59,7 @@ def select_dynamic_markets():
                     "fee_type": fee_type,
                     "is_yes": False,
                     "match_token_id": t_yes,
+                    "condition_id": m.get("conditionId"),
                     "question": m.get("question", "")
                 })
             else:
@@ -66,6 +68,7 @@ def select_dynamic_markets():
                         "token_id": t,
                         "fee_type": fee_type,
                         "is_yes": (i == 0),
+                        "condition_id": m.get("conditionId"),
                         "question": m.get("question", "")
                     })
         except Exception:

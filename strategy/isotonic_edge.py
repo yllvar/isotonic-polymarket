@@ -47,6 +47,7 @@ class IsotonicEdgeStrategy:
         
         # Cache for latest asynchronous sentiment scores
         self.current_sentiment = {t: 0.0 for t in tokens}
+        self.current_mids = {t: 0.5 for t in tokens}
         
         # Cache for latest edge results (to support Stale Signal detection)
         self.latest_edge = {t: None for t in tokens}
@@ -105,6 +106,7 @@ class IsotonicEdgeStrategy:
             self.order_manager.process_tick(token, orderbook, current_time=current_time)
             
         mid = orderbook.mid
+        self.current_mids[token] = mid
         spread = orderbook.spread
         
         # 2. Sequential feature engineering

@@ -18,11 +18,21 @@ os.environ["TRADE_LOG_PATH"] = "logs/bench_trades.csv"
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("BenchRunner")
 
-async def run_bench(days=1):
+async def run_bench(days=1, overrides=None):
     """
     Unified Bench Runner for PredictionMarketBench-style backtesting.
     Replays historical episodes and calculates performance.
+    
+    :param overrides: dict of config overrides (e.g. {"MIN_SIGNAL_EDGE": 0.20})
     """
+    if overrides:
+        for k, v in overrides.items():
+            os.environ[k] = str(v)
+            # Apply to config modules if they are already imported
+            import core.config
+            if hasattr(core.config, k):
+                setattr(core.config, k, v)
+
     # 1. Prepare Data
     manager = EpisodeManager()
     end_ts = time.time()
@@ -73,42 +83,55 @@ async def run_bench(days=1):
 
     # 4. Handle Settlements
     logger.info("--- Replay Complete. Processing Settlements ---")
-    # Link condition_id to token_id using markets_meta
-    cond_to_token = {}
+    
+    # Map condition_id to list of token_ids
+    cond_to_tokens = {}
     for m in markets_meta:
-        # We need the conditionId. select_dynamic_markets doesn't return conditionId currently.
-        # This is a gap we should fix in select_dynamic_markets or episode_manager.
-        # For now, we'll try to find settlement for the token_id if we had it.
-        pass
+        cid = m.get("condition_id")
+        if cid:
+            if cid not in cond_to_tokens:
+                cond_to_tokens[cid] = []
+            cond_to_tokens[cid].append(m["token_id"])
 
-    # Simplified settlement: payout tokens based on available settlement records
+    # Process settlements using the mapping
     for _, row in settlements.iterrows():
         cond_id = row["condition_id"]
         outcome = row["outcome_price"]
         ts = row["timestamp"]
         
-        # Find which tokens in our inventory belong to this condition
-        # (This is approximate until we have conditionId mappings)
-        for t_id in list(order_manager.tracker.positions.keys()):
-            # Best effort match check
-            if t_id in cond_id: # Usually conditionId is a hash, and tokenIds are derived
-                order_manager.tracker.handle_settlement(t_id, outcome, current_time=ts)
+        if cond_id in cond_to_tokens:
+            for t_id in cond_to_tokens[cond_id]:
+                # In binary YES/NO markets:
+                # If outcome is 1.0 (YES won), YES pays 1.0, NO pays 0.0
+                # If outcome is 0.0 (NO won), YES pays 0.0, NO pays 1.0
+                is_yes = next((m["is_yes"] for m in markets_meta if m["token_id"] == t_id), True)
+                payout_price = outcome if is_yes else (1.0 - outcome)
+                
+                order_manager.tracker.handle_settlement(t_id, payout_price, current_time=ts)
 
-    # 5. Final Reporting
-    final_bal = float(order_manager.tracker.virtual_balance)
-    total_pnl = final_bal - 100.0
-    pnl_pct = (total_pnl / 100.0) * 100
+    # 5. Calculate Mark-to-Market (MTM) for open positions
+    mtm_value = Decimal("0.0")
+    for t_id, size in order_manager.tracker.positions.items():
+        if size > 0:
+            # Get last known price from snapshots or book
+            last_price = strategy.current_mids.get(t_id, 0.5) # Default to 0.5 if unknown
+            val = Decimal(str(size)) * Decimal(str(last_price))
+            mtm_value += val
+            logger.info(f"Open Position: {t_id} | Size: {size:.2f} | Price: {last_price:.4f} | Value: ${val:.2f}")
+
+    final_bal = order_manager.tracker.virtual_balance
+    total_equity = final_bal + mtm_value
+    total_pnl = total_equity - Decimal("100.0")
+    pnl_pct = (total_pnl / Decimal("100.0")) * 100
     
-    print("\n" + "="*40)
-    print(" PREDICTION MARKET BENCH REPORT ")
-    print("="*40)
-    print(f"Start Time:  {pd.to_datetime(start_ts, unit='s')}")
-    print(f"End Time:    {pd.to_datetime(end_ts, unit='s')}")
-    print(f"Starting Cap: $100.00 USDC")
-    print(f"Final Equity: ${final_bal:.2f} USDC")
-    print(f"Total PnL:    ${total_pnl:.2f} ({pnl_pct:+.2f}%)")
-    print(f"Fill Count:   {len(order_manager.tracker.filled_orders)}")
-    print("="*40)
+    return {
+        "final_cash": float(final_bal),
+        "open_value": float(mtm_value),
+        "total_equity": float(total_equity),
+        "total_pnl": float(total_pnl),
+        "pnl_pct": float(pnl_pct),
+        "fill_count": len(order_manager.tracker.filled_orders)
+    }
 
 if __name__ == "__main__":
     import sys

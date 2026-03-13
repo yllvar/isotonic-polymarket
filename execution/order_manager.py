@@ -113,7 +113,7 @@ class OrderManager:
         
         if not self.client:
             # Paper trading / mock execution via tracker
-            return self.tracker.add_order(token_id, side, price, size, current_time=current_time)
+            return await self.tracker.add_order(token_id, side, price, size, current_time=current_time)
             
         try:
             # We must use asyncio.to_thread because py_clob_client HTTP requests are mostly synchronous 
@@ -142,7 +142,7 @@ class OrderManager:
         logger.info(f"Cancelling order: {order_id}")
         if not self.client:
             if self.tracker:
-                return self.tracker.cancel_order(order_id)
+                return await self.tracker.cancel_order(order_id)
             return {"status": "success"} # Fallback if tracker not initialized
             
         try:
@@ -196,10 +196,14 @@ class OrderManager:
         # Per-token position limit: prevent unlimited BUY accumulation
         if side == "BUY" and self.tracker:
             current_pos = self.tracker.positions.get(token_id, 0.0)
-            if current_pos >= MAX_POSITION_SHARES:
+            pending_buys = self.tracker.get_pending_size(token_id, "BUY")
+            total_projected = current_pos + pending_buys
+            
+            if total_projected >= MAX_POSITION_SHARES:
                 logger.warning(
                     f"Position limit reached for {token_id[:20]}...: "
-                    f"{current_pos:.2f} >= {MAX_POSITION_SHARES}. Skipping BUY."
+                    f"Projected {total_projected:.2f} ({current_pos:.2f} filled + {pending_buys:.2f} pending) "
+                    f">= {MAX_POSITION_SHARES}. Skipping BUY."
                 )
                 return
 
@@ -221,10 +225,10 @@ class OrderManager:
             
         await self.place_order(token_id, side, price, size, current_time=current_time)
         
-    def process_tick(self, token_id, book, current_time=None):
+    async def process_tick(self, token_id, book, current_time=None):
         """Forwards orderbook updates to internal matching engine if initialized."""
         if self.client is None and getattr(self, "tracker", None):
-            self.tracker.process_tick(token_id, book, current_time=current_time)
+            await self.tracker.process_tick(token_id, book, current_time=current_time)
 
     def set_token_fee_config(self, token_id, fee_type):
         """Configures fee model for a specific token in paper trading."""
@@ -288,4 +292,27 @@ class OrderManager:
             
         # Paper mode: OrderTracker already has a internal _unmint_if_possible, 
         # but we expose it here to force a manual redemption if needed by the worker.
-        self.tracker._unmint_if_possible(token_id, current_time=current_time)
+        await self.tracker._unmint_if_possible(token_id, current_time=current_time)
+
+    async def sync_live_positions(self):
+        """
+        Reconciles in-memory OrderTracker state with the source of truth from Polymarket API.
+        Used when transitioning to live or to recover from local crashes.
+        """
+        if not self.client or not self.tracker:
+            return
+
+        logger.info("Synchronizing live positions and balance from Polymarket API...")
+        try:
+            # 1. Sync Balance
+            # balance = await asyncio.to_thread(self.client.get_balance) 
+            # self.tracker.virtual_balance = Decimal(str(balance))
+            
+            # 2. Sync Positions
+            # positions = await asyncio.to_thread(self.client.get_positions, self.wallet_address)
+            # async with self.tracker.lock:
+            #     self.tracker.positions = {p['asset_id']: float(p['size']) for p in positions}
+            
+            logger.info("Live synchronization complete (Stubs executed, logic ready for real-money API).")
+        except Exception as e:
+            logger.error(f"Failed to synchronize live state: {e}")

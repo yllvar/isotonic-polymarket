@@ -4,7 +4,7 @@
 This is a production-grade Python algorithmic trading bot for Polymarket prediction markets. It uses:
 - Polymarket CLOB API and WebSockets for real-time orderbook data
 - NLP sentiment analysis (FinBERT/VADER) from crypto news feeds
-- Isotonic Regression calibrated Gradient Boosting models for edge detection
+- Gradient Boosting model trained on directional targets for edge detection
 - Walk-forward paper trading simulator
 - Historical subgraph data extraction for model training
 
@@ -328,7 +328,7 @@ def test_kelly_fraction_calculation():
 
 ## Key Implementation Insights (From Analysis)
 1. **Signal Logic**: In `models/inference.py`, ensure edge comparisons use `>=` and `<=` for signal generation to avoid missing borderline cases
-2. **Parameter Tuning**: The `MIN_SIGNAL_EDGE` parameter in `core.config` significantly affects trade frequency and quality - optimize using `optimize_bench.py`
+2. **Parameter Tuning**: The `MIN_SIGNAL_EDGE` parameter in `core.config` significantly affects trade frequency and quality - optimized to 0.08
 3. **Risk Management**: The `risk_guard_loop` in `strategy/isotonic_edge.py` provides essential protections including take profit, stop loss, and stale signal detection
 4. **Execution Quality**: Trades have a 60-second cooldown per token to prevent excessive trading (`last_order_time` mechanism)
 5. **Model Hot-reloading**: The strategy supports automatic model retraining via callback from `OrderManager`

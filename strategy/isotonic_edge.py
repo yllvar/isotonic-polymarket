@@ -2,6 +2,7 @@ import logging
 import asyncio
 import time
 import traceback
+import queue
 from features.incremental import IncrementalFeatures
 from models.inference import PolymarketModel
 from execution.order_manager import OrderManager
@@ -77,7 +78,6 @@ class IsotonicEdgeStrategy:
 
     def _update_sentiment(self):
         """Non-blocking poll of the multiprocessing sentiment queue"""
-        import queue
         while True:
             try:
                 scores = self.sentiment_queue.get_nowait()
@@ -103,7 +103,7 @@ class IsotonicEdgeStrategy:
         
         # Cross virtual limit orders if running Walk-Forward Paper Trading engine
         if hasattr(self.order_manager, "process_tick"):
-            self.order_manager.process_tick(token, orderbook, current_time=current_time)
+            await self.order_manager.process_tick(token, orderbook, current_time=current_time)
             
         mid = orderbook.mid
         self.current_mids[token] = mid
@@ -142,9 +142,9 @@ class IsotonicEdgeStrategy:
                 combined_edge = (MAX_EDGE_BPS / 10000.0) if combined_edge > 0 else (-MAX_EDGE_BPS / 10000.0)
 
             # Update signal based on combined absolute edge
-            if combined_edge > MIN_SIGNAL_EDGE:
+            if combined_edge >= MIN_SIGNAL_EDGE:
                 edge_result["signal"] = "BUY_YES" if is_yes else "BUY_NO"
-            elif combined_edge < -MIN_SIGNAL_EDGE:
+            elif combined_edge <= -MIN_SIGNAL_EDGE:
                 edge_result["signal"] = "BUY_NO" if is_yes else "BUY_YES"
             else:
                 edge_result["signal"] = "NO_TRADE"
@@ -160,9 +160,16 @@ class IsotonicEdgeStrategy:
         # 6. Trigger execution with per-token cooldown (60s)
         if edge_result and edge_result["signal"] != "NO_TRADE":
             if current_time - self.last_order_time.get(token, 0) >= 60:
-                logger.info(f"TRADE SIGNAL for {token}: {edge_result}")
+                # Update cooldown IMMEDIATELY before await to block microsecond re-entry
                 self.last_order_time[token] = current_time
+                logger.info(f"TRADE SIGNAL for {token}: {edge_result}")
                 await self.order_manager.execute_trade_signal(token, edge_result, current_time=current_time)
+            else:
+                logger.debug(f"Trade blocked by cooldown for {token}: {current_time - self.last_order_time.get(token, 0)}s < 60s")
+        elif edge_result:
+            logger.debug(f"No trade signal for {token}: signal={edge_result.get('signal')}")
+        else:
+            logger.debug(f"No edge result for {token}")
 
     async def risk_guard_loop(self):
         """
@@ -193,21 +200,28 @@ class IsotonicEdgeStrategy:
                     avg_cost = stats["avg_cost"]
                     pnl_pct = (curr_mid - avg_cost) / avg_cost if avg_cost > 0 else 0
                     
-                    # 1. Take Profit (+15% gain -> Scale out 50%)
-                    if pnl_pct >= 0.15:
-                        await self.order_manager.close_position(token, pct=0.5, label="TAKE_PROFIT")
-                        continue # Don't double-trigger
-                        
-                    # 2. Stop Loss (-25% loss -> Exit 100%)
-                    if pnl_pct <= -0.25:
-                        await self.order_manager.close_position(token, pct=1.0, label="STOP_LOSS")
-                        continue
+                # 1. Take Profit (+20% gain -> Scale out 33%)
+                if pnl_pct >= 0.20:
+                    await self.order_manager.close_position(token, pct=0.33, label="TAKE_PROFIT")
+                    continue # Don't double-trigger
+                    
+                # 2. Stop Loss (-15% loss -> Exit 100%)
+                if pnl_pct <= -0.15:
+                    await self.order_manager.close_position(token, pct=1.0, label="STOP_LOSS")
+                    continue
                         
                     if stats["age_seconds"] >= 3600:
                         edge_res = self.latest_edge.get(token)
                         edge_bps = abs(edge_res["edge_bps"]) if edge_res else 0
                         if edge_bps < 200: # 200 bps = 2%
                             await self.order_manager.close_position(token, pct=1.0, label="STALE_EXIT")
+                            continue
+
+                    # 3. Dust Cleaning: Liquidate positions worth less than MIN_POSITION_VALUE (e.g. $2.00)
+                    from core.config import MIN_POSITION_VALUE
+                    mtm_val = stats["size"] * curr_mid
+                    if mtm_val < MIN_POSITION_VALUE and stats["age_seconds"] > 300: # Wait 5m before cleaning
+                        await self.order_manager.close_position(token, pct=1.0, label="DUST_CLEANUP")
                             
             except asyncio.CancelledError:
                 break

@@ -2,6 +2,7 @@ import uuid
 import logging
 import time
 import os
+import asyncio
 from decimal import Decimal, ROUND_HALF_UP
 
 from data.trade_logger import TradeLogger
@@ -31,6 +32,7 @@ class OrderTracker:
         self.token_pairs = {} # token_id -> matching_token_id (YES <-> NO)
         self.avg_cost = {} # token_id -> float (weighted average entry)
         self.entry_timestamps = {} # token_id -> float
+        self.lock = asyncio.Lock()
         
         # Resume state from CSV if it exists (skip in test mode)
         if load_state:
@@ -73,34 +75,35 @@ class OrderTracker:
         self.token_pairs[t1] = t2
         self.token_pairs[t2] = t1
 
-    def _unmint_if_possible(self, token_id, current_time=None):
+    async def _unmint_if_possible(self, token_id, current_time=None):
         """
         Check if we hold BOTH YES and NO tokens for a market. 
         If so, 'unmint' or redeem the pairs for $1.00 each.
         """
-        if current_time is None: current_time = time.time()
-        match_id = self.token_pairs.get(token_id)
-        if not match_id:
-            return
+        async with self.lock:
+            if current_time is None: current_time = time.time()
+            match_id = self.token_pairs.get(token_id)
+            if not match_id:
+                return
+                
+            # We can unmint based on the MIN inventory of the pair
+            # Ensure we don't unmint what is currently 'locked' in pending SELL orders
+            avail_t1 = self.positions.get(token_id, 0.0) - self.locked_positions.get(token_id, 0.0)
+            avail_t2 = self.positions.get(match_id, 0.0) - self.locked_positions.get(match_id, 0.0)
             
-        # We can unmint based on the MIN inventory of the pair
-        # Ensure we don't unmint what is currently 'locked' in pending SELL orders
-        avail_t1 = self.positions.get(token_id, 0.0) - self.locked_positions.get(token_id, 0.0)
-        avail_t2 = self.positions.get(match_id, 0.0) - self.locked_positions.get(match_id, 0.0)
-        
-        common = min(avail_t1, avail_t2)
-        if common > 0.0001:
-            # Redeem! 1 share of YES + 1 share of NO = $1.00 USDC
-            common_dec = Decimal(str(common))
-            self.positions[token_id] -= common
-            self.positions[match_id] -= common
-            self.virtual_balance += common_dec
-            
-            # Log the UNMINT event for both sides to keep the CSV synchronized
-            self.trade_logger.log_event(token_id, "UNMINT", 1.0, common, 0.0, float(self.virtual_balance), timestamp=current_time)
-            self.trade_logger.log_event(match_id, "UNMINT", 1.0, common, 0.0, float(self.virtual_balance), timestamp=current_time)
-            
-            logger.info(f"[PAPER] UNMINT: Redeemed {common:.2f} pairs for ${common:.2f} USDC.")
+            common = min(avail_t1, avail_t2)
+            if common > 0.0001:
+                # Redeem! 1 share of YES + 1 share of NO = $1.00 USDC
+                common_dec = Decimal(str(common))
+                self.positions[token_id] -= common
+                self.positions[match_id] -= common
+                self.virtual_balance += common_dec
+                
+                # Log the UNMINT event for both sides to keep the CSV synchronized
+                self.trade_logger.log_event(token_id, "UNMINT", 1.0, common, 0.0, float(self.virtual_balance), timestamp=current_time)
+                self.trade_logger.log_event(match_id, "UNMINT", 1.0, common, 0.0, float(self.virtual_balance), timestamp=current_time)
+                
+                logger.info(f"[PAPER] UNMINT: Redeemed {common:.2f} pairs for ${common:.2f} USDC.")
 
     def handle_settlement(self, token_id, outcome_price, current_time=None):
         """
@@ -141,78 +144,88 @@ class OrderTracker:
         else:
             self.token_fees[token_id] = {"rate": 0.0, "exp": 0} # No fees
 
-    def add_order(self, token_id, side, price, size, current_time=None):
-        side = side.upper()
-        if current_time is None: current_time = time.time()
-        
-        # In Polymarket, "Shorting" YES means you are buying NO, or Minting 1 YES & 1 NO for $1.00 then selling the YES.
-        # To mirror real-world Conditional Token AMM trading, if we want to "SELL" a token we don't have,
-        # we realistically must pay $1 per share to mint the complete set, and then sell the token_id side.
-        # 
-        # For simplicity in pure CLOB tracking context: we allow SELLs but we charge the full $1.00 per share 
-        # collateral from virtual_balance to 'mint' the opposite side if inventory is missing.
-        
-        if side == "SELL":
-            avail_pos = self.positions.get(token_id, 0.0) - self.locked_positions.get(token_id, 0.0)
-            short_size = max(0.0, size - avail_pos)
+    async def add_order(self, token_id, side, price, size, current_time=None):
+        async with self.lock:
+            side = side.upper()
+            if current_time is None: current_time = time.time()
             
-            if short_size > 0:
-                # We must "mint" the difference. Cost = $1.00 per share.
-                mint_cost = Decimal(str(short_size)) * Decimal("1.0") 
-                avail_bal = self.virtual_balance - self.locked_balance
-                if mint_cost > avail_bal + Decimal("1e-4"):
-                    return {"status": "error", "message": f"Insufficient USDC to collateralize synthetic short. Have ${avail_bal:.2f}, need ${mint_cost:.2f}."}
+            # In Polymarket, "Shorting" YES means you are buying NO, or Minting 1 YES & 1 NO for $1.00 then selling the YES.
+            # To mirror real-world Conditional Token AMM trading, if we want to "SELL" a token we don't have,
+            # we realistically must pay $1 per share to mint the complete set, and then sell the token_id side.
+            # 
+            # For simplicity in pure CLOB tracking context: we allow SELLs but we charge the full $1.00 per share 
+            # collateral from virtual_balance to 'mint' the opposite side if inventory is missing.
+            
+            if side == "SELL":
+                avail_pos = self.positions.get(token_id, 0.0) - self.locked_positions.get(token_id, 0.0)
+                short_size = max(0.0, size - avail_pos)
                 
-                # Lock the USDC required to collateralize the short mint
-                self.locked_balance += mint_cost
-                
-            self.locked_positions[token_id] = self.locked_positions.get(token_id, 0.0) + size
-        else:
-            cost = Decimal(str(size)) * Decimal(str(price))
-            avail_bal = self.virtual_balance - self.locked_balance
-            if cost > avail_bal + Decimal("1e-4"):
-                return {"status": "error", "message": f"Insufficient USDC balance. Have ${avail_bal:.2f}, need ${cost:.2f}."}
-            self.locked_balance += cost
-            
-        order_id = f"virtual_{uuid.uuid4().hex[:8]}"
-        order = {
-            "id": order_id,
-            "token_id": token_id,
-            "side": side,
-            "price": float(price),
-            "size": float(size),
-            "timestamp": current_time,
-            "status": "PENDING"
-        }
-        self.pending_orders[order_id] = order
-        logger.info(f"[PAPER] Order placed: {side} {size:.2f} shares of {token_id} @ ${price:.3f}")
-        return {"status": "success", "order_id": order_id}
-
-    def cancel_order(self, order_id):
-        if order_id in self.pending_orders:
-            order = self.pending_orders.pop(order_id)
-            
-            # Unlock constrained resources
-            if order["side"] == "BUY":
-                self.locked_balance = max(Decimal("0.0"), self.locked_balance - (Decimal(str(order["size"])) * Decimal(str(order["price"]))))
+                if short_size > 0:
+                    # We must "mint" the difference. Cost = $1.00 per share.
+                    mint_cost = Decimal(str(short_size)) * Decimal("1.0") 
+                    avail_bal = self.virtual_balance - self.locked_balance
+                    if mint_cost > avail_bal + Decimal("1e-4"):
+                        return {"status": "error", "message": f"Insufficient USDC to collateralize synthetic short. Have ${avail_bal:.2f}, need ${mint_cost:.2f}."}
+                    
+                    # Lock the USDC required to collateralize the short mint
+                    self.locked_balance += mint_cost
+                    
+                self.locked_positions[token_id] = self.locked_positions.get(token_id, 0.0) + size
             else:
-                self.locked_positions[order["token_id"]] = max(0.0, self.locked_positions.get(order["token_id"], 0.0) - order["size"])
-                # Also unlock any collateral tied up in synthetic minting if this sell was canceled
-                avail_pos = self.positions.get(order["token_id"], 0.0)
-                if order["size"] > avail_pos:
-                    unmint_collateral = Decimal(str(order["size"] - avail_pos)) * Decimal("1.0")
-                    self.locked_balance = max(Decimal("0.0"), self.locked_balance - unmint_collateral)
+                cost = Decimal(str(size)) * Decimal(str(price))
+                avail_bal = self.virtual_balance - self.locked_balance
+                if cost > avail_bal + Decimal("1e-4"):
+                    return {"status": "error", "message": f"Insufficient USDC balance. Have ${avail_bal:.2f}, need ${cost:.2f}."}
+                self.locked_balance += cost
                 
-            order["status"] = "CANCELED"
-            self.canceled_orders.append(order)
-            
-            # Prevent memory leaks: cap history
-            if len(self.canceled_orders) > self.MAX_HISTORY:
-                self.canceled_orders.pop(0)
+            order_id = f"virtual_{uuid.uuid4().hex[:8]}"
+            order = {
+                "id": order_id,
+                "token_id": token_id,
+                "side": side,
+                "price": float(price),
+                "size": float(size),
+                "timestamp": current_time,
+                "status": "PENDING"
+            }
+            self.pending_orders[order_id] = order
+            logger.info(f"[PAPER] Order placed: {side} {size:.2f} shares of {token_id} @ ${price:.3f}")
+            return {"status": "success", "order_id": order_id}
+
+    def get_pending_size(self, token_id, side):
+        """Calculates total shares of a token currently in the PENDING state for a specific side."""
+        total = 0.0
+        for order in self.pending_orders.values():
+            if order["token_id"] == token_id and order["side"].upper() == side.upper():
+                total += order["size"]
+        return total
+
+    async def cancel_order(self, order_id):
+        async with self.lock:
+            if order_id in self.pending_orders:
+                order = self.pending_orders.pop(order_id)
                 
-            logger.info(f"[PAPER] Order canceled: {order_id}")
-            return {"status": "success"}
-        return {"status": "error", "message": "Order not found"}
+                # Unlock constrained resources
+                if order["side"] == "BUY":
+                    self.locked_balance = max(Decimal("0.0"), self.locked_balance - (Decimal(str(order["size"])) * Decimal(str(order["price"]))))
+                else:
+                    self.locked_positions[order["token_id"]] = max(0.0, self.locked_positions.get(order["token_id"], 0.0) - order["size"])
+                    # Also unlock any collateral tied up in synthetic minting if this sell was canceled
+                    avail_pos = self.positions.get(order["token_id"], 0.0)
+                    if order["size"] > avail_pos:
+                        unmint_collateral = Decimal(str(order["size"] - avail_pos)) * Decimal("1.0")
+                        self.locked_balance = max(Decimal("0.0"), self.locked_balance - unmint_collateral)
+                    
+                order["status"] = "CANCELED"
+                self.canceled_orders.append(order)
+                
+                # Prevent memory leaks: cap history
+                if len(self.canceled_orders) > self.MAX_HISTORY:
+                    self.canceled_orders.pop(0)
+                    
+                logger.info(f"[PAPER] Order canceled: {order_id}")
+                return {"status": "success"}
+            return {"status": "error", "message": "Order not found"}
 
     def calculate_fee(self, token_id, size, price):
         """
@@ -233,175 +246,176 @@ class OrderTracker:
         fee = Decimal(str(size)) * p * rate * (prob_factor ** exponent)
         return fee.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP) if fee > 0 else Decimal("0.0")
 
-    def process_tick(self, token_id, book, current_time=None):
+    async def process_tick(self, token_id, book, current_time=None):
         """
         Evaluates pending orders against the live L2 order book depth.
         Uses IOC (Immediate-Or-Cancel) semantics.
         """
-        if current_time is None: current_time = time.time()
-        if not self.pending_orders:
-            return []
+        async with self.lock:
+            if current_time is None: current_time = time.time()
+            if not self.pending_orders:
+                return []
 
-        filled_this_tick = []
-
-        for o_id, order in list(self.pending_orders.items()):
-            if order["token_id"] != token_id:
-                continue
-            
-            remaining_size = order["size"]
-            total_filled_cost = 0.0
-            levels_walked = 0
-            
-            target_book = book.asks if order["side"] == "BUY" else book.bids
-            
-            # Sort prices so we take best first
-            sorted_prices = sorted(target_book.keys())
-            if order["side"] == "SELL":
-                sorted_prices.reverse() # SELL fills against highest bids first
+            filled_this_tick = []
+            # Use list() to avoid dictionary changed size during iteration errors
+            for o_id, order in list(self.pending_orders.items()):
+                if order["token_id"] != token_id:
+                    continue
                 
-            for p in sorted_prices:
-                # Limit order price check
-                if order["side"] == "BUY" and p > order["price"]:
-                    break
-                if order["side"] == "SELL" and p < order["price"]:
-                    break
+                remaining_size = order["size"]
+                total_filled_cost = 0.0
+                levels_walked = 0
+                
+                target_book = book.asks if order["side"] == "BUY" else book.bids
+                
+                # Sort prices so we take best first
+                sorted_prices = sorted(target_book.keys())
+                if order["side"] == "SELL":
+                    sorted_prices.reverse() # SELL fills against highest bids first
                     
-                # Level liquidity
-                available_at_p = float(target_book[p])
-                fill_at_level = min(remaining_size, available_at_p)
-                
-                total_filled_cost += fill_at_level * p
-                remaining_size -= fill_at_level
-                levels_walked += 1
-                
-                if remaining_size <= 0:
-                    break
+                for p in sorted_prices:
+                    # Limit order price check
+                    if order["side"] == "BUY" and p > order["price"]:
+                        break
+                    if order["side"] == "SELL" and p < order["price"]:
+                        break
+                        
+                    # Level liquidity
+                    available_at_p = float(target_book[p])
+                    fill_at_level = min(remaining_size, available_at_p)
                     
-            if levels_walked > 0:
-                actual_size = order["size"] - remaining_size
-                fill_price = total_filled_cost / actual_size
-                
-                # Calculate Fees
-                fee_usdc = self.calculate_fee(token_id, actual_size, fill_price)
-                
-                # Record fill record 
-                fill_record = {
-                    "id": o_id,
-                    "token_id": token_id,
-                    "side": order["side"],
-                    "fill_price": float(fill_price),
-                    "actual_size": float(actual_size),
-                    "fee_usdc": float(fee_usdc),
-                    "fill_time": current_time
-                }
-                self.filled_orders.append(fill_record)
-                
-                # Prevent memory leaks: cap history
-                if len(self.filled_orders) > self.MAX_HISTORY:
-                    self.filled_orders.pop(0)
+                    total_filled_cost += fill_at_level * p
+                    remaining_size -= fill_at_level
+                    levels_walked += 1
+                    
+                    if remaining_size <= 0:
+                        break
+                        
+                if levels_walked > 0:
+                    actual_size = order["size"] - remaining_size
+                    fill_price = total_filled_cost / actual_size
+                    
+                    # Calculate Fees
+                    fee_usdc = self.calculate_fee(token_id, actual_size, fill_price)
+                    
+                    # Record fill record 
+                    fill_record = {
+                        "id": o_id,
+                        "token_id": token_id,
+                        "side": order["side"],
+                        "fill_price": float(fill_price),
+                        "actual_size": float(actual_size),
+                        "fee_usdc": float(fee_usdc),
+                        "fill_time": current_time
+                    }
+                    self.filled_orders.append(fill_record)
+                    
+                    # Prevent memory leaks: cap history
+                    if len(self.filled_orders) > self.MAX_HISTORY:
+                        self.filled_orders.pop(0)
 
-                # IOC: always remove from pending after first match attempt
-                filled_this_tick.append(o_id)
-                del self.pending_orders[o_id]
-                
-                if remaining_size <= 0.001:
-                    order["status"] = "FILLED"
-                else:
-                    order["status"] = "IOC_PARTIAL"
-                    # Unlock resources reserved for the unfilled remainder
-                    unfilled = Decimal(str(remaining_size))
+                    # IOC: always remove from pending after first match attempt
+                    filled_this_tick.append(o_id)
+                    del self.pending_orders[o_id]
+                    
+                    if remaining_size <= 0.001:
+                        order["status"] = "FILLED"
+                    else:
+                        order["status"] = "IOC_PARTIAL"
+                        # Unlock resources reserved for the unfilled remainder
+                        unfilled = Decimal(str(remaining_size))
+                        if order["side"] == "BUY":
+                            self.locked_balance = max(Decimal("0.0"), self.locked_balance - (unfilled * Decimal(str(order["price"]))))
+                        else:
+                            self.locked_positions[token_id] = max(
+                                0.0, self.locked_positions.get(token_id, 0.0) - float(unfilled)
+                            )
+                            # Also unlock minting collateral for unfilled synthetic short portion
+                            avail_pos = self.positions.get(token_id, 0.0)
+                            total_ordered = order["size"]  # Original size before any fill
+                            original_short = max(0.0, total_ordered - avail_pos)
+                            filled_short = max(0.0, actual_size - avail_pos)
+                            unfilled_short = Decimal(str(max(0.0, original_short - filled_short)))
+                            if unfilled_short > 0:
+                                self.locked_balance = max(Decimal("0.0"), self.locked_balance - (unfilled_short * Decimal("1.0")))
+                    
+                    # Update virtual resources based on execution
+                    actual_size_dec = Decimal(str(actual_size))
+                    fill_price_dec = Decimal(str(fill_price))
+                    
                     if order["side"] == "BUY":
-                        self.locked_balance = max(Decimal("0.0"), self.locked_balance - (unfilled * Decimal(str(order["price"]))))
+                        # Unlock the original cost we estimated
+                        locked_cost = actual_size_dec * Decimal(str(order["price"]))
+                        self.locked_balance -= locked_cost
+                        self.locked_balance = max(Decimal("0.0"), self.locked_balance)
+                        
+                        # Deduct the REAL cost from virtual balance (which includes fee and exact fill price)
+                        actual_cost = (actual_size_dec * fill_price_dec) + fee_usdc
+                        self.virtual_balance -= actual_cost
+                        
+                        # Update weighted average cost for BUYs
+                        current_size = self.positions.get(token_id, 0.0)
+                        current_avg = self.avg_cost.get(token_id, 0.0)
+                        
+                        if current_size == 0:
+                            self.avg_cost[token_id] = float(fill_price_dec)
+                            self.entry_timestamps[token_id] = current_time
+                        else:
+                            # Simple weighted average
+                            new_total_cost = (Decimal(str(current_size)) * Decimal(str(current_avg))) + (actual_size_dec * fill_price_dec)
+                            self.avg_cost[token_id] = float(new_total_cost / Decimal(str(current_size + actual_size)))
+                        
+                        # Add shares
+                        self.positions[token_id] = current_size + actual_size
                     else:
-                        self.locked_positions[token_id] = max(
-                            0.0, self.locked_positions.get(token_id, 0.0) - float(unfilled)
-                        )
-                        # Also unlock minting collateral for unfilled synthetic short portion
+                        # Check if this SELL requires minting (synthetic shorting)
                         avail_pos = self.positions.get(token_id, 0.0)
-                        total_ordered = order["size"]  # Original size before any fill
-                        original_short = max(0.0, total_ordered - avail_pos)
-                        filled_short = max(0.0, actual_size - avail_pos)
-                        unfilled_short = Decimal(str(max(0.0, original_short - filled_short)))
-                        if unfilled_short > 0:
-                            self.locked_balance = max(Decimal("0.0"), self.locked_balance - (unfilled_short * Decimal("1.0")))
-                
-                # Update virtual resources based on execution
-                actual_size_dec = Decimal(str(actual_size))
-                fill_price_dec = Decimal(str(fill_price))
-                
-                if order["side"] == "BUY":
-                    # Unlock the original cost we estimated
-                    locked_cost = actual_size_dec * Decimal(str(order["price"]))
-                    self.locked_balance -= locked_cost
-                    self.locked_balance = max(Decimal("0.0"), self.locked_balance)
+                        short_size = max(0.0, actual_size - avail_pos)
+                        
+                        if short_size > 0:
+                            # We must mint short_size complete sets at $1.00 each
+                            mint_cost = Decimal(str(short_size)) * Decimal("1.0")
+                            
+                            # Unlock the collateral we reserved
+                            self.locked_balance = max(Decimal("0.0"), self.locked_balance - mint_cost)
+                            self.virtual_balance -= mint_cost
+                            
+                            # We now possess short_size of token_id (which we immediately sell)
+                            # AND short_size of the complementary token (which we hold as pure intrinsic value)
+                            match_id = self.token_pairs.get(token_id)
+                            if match_id:
+                                self.positions[match_id] = self.positions.get(match_id, 0.0) + short_size
+                                # Log the MINT event for BOTH sides to ensure state reconstruction accuracy
+                                self.trade_logger.log_event(token_id, "MINT", 1.0, short_size, 0.0, float(self.virtual_balance))
+                                self.trade_logger.log_event(match_id, "MINT", 1.0, short_size, 0.0, float(self.virtual_balance))
+                                logger.info(f"[PAPER] MINT: Locked $1.00 USDC to mint 1 share of {token_id} and {match_id}.")
+                            
+                            # Artificially bump position so subtraction works seamlessly
+                            self.positions[token_id] = self.positions.get(token_id, 0.0) + short_size
+                            
+                        # Selling: unlock the shares we held back
+                        self.locked_positions[token_id] = max(0.0, self.locked_positions.get(token_id, 0.0) - actual_size)
+                        
+                        # Deduct the shares from our physical inventory
+                        self.positions[token_id] -= actual_size
+                        
+                        # Add dollars (Selling token we own, or token we just synthetically minted)
+                        proceeds = (actual_size_dec * fill_price_dec) - fee_usdc
+                        self.virtual_balance += proceeds
                     
-                    # Deduct the REAL cost from virtual balance (which includes fee and exact fill price)
-                    actual_cost = (actual_size_dec * fill_price_dec) + fee_usdc
-                    self.virtual_balance -= actual_cost
+                    # If position is now zero, clear the tracking stats
+                    if self.positions.get(token_id, 0.0) <= 0.0001:
+                        self.avg_cost[token_id] = 0.0
+                        self.entry_timestamps.pop(token_id, None)
+
+                    self.trade_logger.log_trade(fill_record, float(self.virtual_balance))
+                    logger.info(f"[PAPER] {order['status']}: {actual_size:.2f} of {token_id} @ ${fill_price:.4f}. Fee: ${fee_usdc:.4f} USDC. V-Balance: ${float(self.virtual_balance):.2f} Pos: {self.positions.get(token_id, 0.0):.2f}")
                     
-                    # Update weighted average cost for BUYs
-                    current_size = self.positions.get(token_id, 0.0)
-                    current_avg = self.avg_cost.get(token_id, 0.0)
-                    
-                    if current_size == 0:
-                        self.avg_cost[token_id] = float(fill_price_dec)
-                        self.entry_timestamps[token_id] = current_time
-                    else:
-                        # Simple weighted average
-                        new_total_cost = (Decimal(str(current_size)) * Decimal(str(current_avg))) + (actual_size_dec * fill_price_dec)
-                        self.avg_cost[token_id] = float(new_total_cost / Decimal(str(current_size + actual_size)))
-                    
-                    # Add shares
-                    self.positions[token_id] = current_size + actual_size
+                    # After fill, check if we can unmint/redeem any pairs
+                    await self._unmint_if_possible(token_id, current_time=current_time)
                 else:
-                    # Check if this SELL requires minting (synthetic shorting)
-                    avail_pos = self.positions.get(token_id, 0.0)
-                    short_size = max(0.0, actual_size - avail_pos)
-                    
-                    if short_size > 0:
-                        # We must mint short_size complete sets at $1.00 each
-                        mint_cost = Decimal(str(short_size)) * Decimal("1.0")
-                        
-                        # Unlock the collateral we reserved
-                        self.locked_balance = max(Decimal("0.0"), self.locked_balance - mint_cost)
-                        self.virtual_balance -= mint_cost
-                        
-                        # We now possess short_size of token_id (which we immediately sell)
-                        # AND short_size of the complementary token (which we hold as pure intrinsic value)
-                        match_id = self.token_pairs.get(token_id)
-                        if match_id:
-                            self.positions[match_id] = self.positions.get(match_id, 0.0) + short_size
-                            # Log the MINT event for BOTH sides to ensure state reconstruction accuracy
-                            self.trade_logger.log_event(token_id, "MINT", 1.0, short_size, 0.0, float(self.virtual_balance))
-                            self.trade_logger.log_event(match_id, "MINT", 1.0, short_size, 0.0, float(self.virtual_balance))
-                            logger.info(f"[PAPER] MINT: Locked $1.00 USDC to mint 1 share of {token_id} and {match_id}.")
-                        
-                        # Artificially bump position so subtraction works seamlessly
-                        self.positions[token_id] = self.positions.get(token_id, 0.0) + short_size
-                        
-                    # Selling: unlock the shares we held back
-                    self.locked_positions[token_id] = max(0.0, self.locked_positions.get(token_id, 0.0) - actual_size)
-                    
-                    # Deduct the shares from our physical inventory
-                    self.positions[token_id] -= actual_size
-                    
-                    # Add dollars (Selling token we own, or token we just synthetically minted)
-                    proceeds = (actual_size_dec * fill_price_dec) - fee_usdc
-                    self.virtual_balance += proceeds
-                
-                # If position is now zero, clear the tracking stats
-                if self.positions.get(token_id, 0.0) <= 0.0001:
-                    self.avg_cost[token_id] = 0.0
-                    self.entry_timestamps.pop(token_id, None)
+                    # No levels matched — for IOC, also remove the order
+                    # (no matchable liquidity at this limit price)
+                    pass  # Keep in pending; only cancel on actual match attempt
 
-                self.trade_logger.log_trade(fill_record, float(self.virtual_balance))
-                logger.info(f"[PAPER] {order['status']}: {actual_size:.2f} of {token_id} @ ${fill_price:.4f}. Fee: ${fee_usdc:.4f} USDC. V-Balance: ${float(self.virtual_balance):.2f} Pos: {self.positions.get(token_id, 0.0):.2f}")
-                
-                # After fill, check if we can unmint/redeem any pairs
-                self._unmint_if_possible(token_id, current_time=current_time)
-            else:
-                # No levels matched — for IOC, also remove the order
-                # (no matchable liquidity at this limit price)
-                pass  # Keep in pending; only cancel on actual match attempt
-
-        return filled_this_tick
+            return filled_this_tick

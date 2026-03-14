@@ -169,12 +169,18 @@ class IsotonicEdgeStrategy:
             # For NO token: prob < 0.5 - threshold → BUY_YES (YES going down means NO goes up)
             model_prob = edge_result.get("model_prob", 0.5)
             
-            # FILTER: Skip default model_prob (~0.35-0.40) when features are zero/flat
-            # Evidence: 80% of signals use this default, creating systematic bias
-            # Use float() to ensure proper comparison with numpy.float64
+            # FILTER: Require feature variance - only trade when there's actual market movement
+            # Evidence: Model outputs 0.33-0.40 when features are flat (no predictive power)
+            # Instead of filtering by model output, require momentum > 1% for trading
+            # This is more principled - we only trade when markets are moving
+            momentum_5 = abs(features_dict.get("momentum_5", 0))
+            momentum_20 = abs(features_dict.get("momentum_20", 0))
+            
             model_prob_float = float(model_prob)
-            if 0.33 < model_prob_float < 0.40:
-                logger.info(f"[SIGNAL FILTERED] Skipping default model_prob {model_prob_float:.4f} for {token[:20]}...")
+            if momentum_5 < 0.01 and momentum_20 < 0.02:
+                # No meaningful price movement - skip trading
+                # Log at debug to avoid spam
+                logger.debug(f"Skipping {token[:20]}... - no feature variance (m5={momentum_5:.4f}, m20={momentum_20:.4f})")
                 edge_result["signal"] = "NO_TRADE"
             elif model_prob_float >= 0.5 + MIN_SIGNAL_EDGE:
                 # Model says UP

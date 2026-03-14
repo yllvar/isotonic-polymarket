@@ -171,11 +171,12 @@ class IsotonicEdgeStrategy:
             
             # FILTER: Skip default model_prob (~0.3585) when features are zero/flat
             # Evidence: 80% of signals use this default, creating systematic bias
-            if abs(model_prob - 0.3585) < 0.02:
-                logger.debug(f"Skipping default model_prob {model_prob:.4f} for {token} - features likely at zero")
+            # Use float() to ensure proper comparison with numpy.float64
+            model_prob_float = float(model_prob)
+            if 0.34 < model_prob_float < 0.37:
+                logger.info(f"[SIGNAL FILTERED] Skipping default model_prob {model_prob_float:.4f} for {token[:20]}...")
                 edge_result["signal"] = "NO_TRADE"
-            
-            elif model_prob >= 0.5 + MIN_SIGNAL_EDGE:
+            elif model_prob_float >= 0.5 + MIN_SIGNAL_EDGE:
                 # Model says UP
                 edge_result["signal"] = "BUY_YES" if is_yes else "BUY_NO"
             elif model_prob <= 0.5 - MIN_SIGNAL_EDGE:

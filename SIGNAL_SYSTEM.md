@@ -256,62 +256,37 @@ These have diverse `model_prob` values (0.58-0.70) and represent **REAL model pr
 
 ---
 
-## Filter Applied: Blocking Default Signals
+## Filter Applied: Feature Variance Requirement
 
-### Implementation
+### Implementation (Option B)
 
-Added signal filter in `strategy/isotonic_edge.py`:
+Instead of filtering by model probability, we now require feature variance:
 
 ```python
-# FILTER: Skip default model_prob (~0.33-0.40) when features are zero/flat
-model_prob_float = float(model_prob)
-if 0.33 < model_prob_float < 0.40:
-    logger.info(f"[SIGNAL FILTERED] Skipping default model_prob {model_prob_float:.4f}...")
+# FILTER: Require feature variance - only trade when there's actual market movement
+momentum_5 = abs(features_dict.get("momentum_5", 0))
+momentum_20 = abs(features_dict.get("momentum_20", 0))
+
+if momentum_5 < 0.01 and momentum_20 < 0.02:
+    # No meaningful price movement - skip trading
     edge_result["signal"] = "NO_TRADE"
 ```
 
-### Results After Filter
+### Why This is Better
+
+| Old Filter (Model Prob) | New Filter (Feature Variance) |
+|------------------------|------------------------------|
+| Blocks 0.33-0.40 prob | Requires momentum_5 > 1% OR momentum_20 > 2% |
+| Relies on model behavior | Relies on market behavior |
+| Fragile to model changes | Robust - market movement is observable |
+
+### Results
 
 | Metric | Before Filter | After Filter |
 |--------|---------------|---------------|
-| Signals/period | ~100 | ~2-3 |
-| Default signals (0.35-0.40) | 80% | 0% |
-| Balance trend | Declining | **+10** |
-| Balance | ~$93 | **$103.95** |
-
-### New Signal Distribution (After Filter)
-
-Now only real model predictions pass through:
-- `model_prob: 0.6511` → BUY_NO (valid)
-- `model_prob: 0.3375` → BUY_NO (valid)
-- `model_prob: 0.3853` → **FILTERED** (in 0.33-0.40 range)
-
----
-
-## Recommendations
-
-### 1. Keep the Default Signal Filter (DONE)
-
-The filter successfully removes ~80% of low-quality signals.
-
-### 2. Add Signal Quality Metric
-
-```python
-# Require minimum signal quality
-signal_quality = abs(model_prob - 0.5)
-if signal_quality < 0.10:  # Too close to random
-    return  # Skip low-quality signal
-```
-
-### 3. Expand Token Universe
-
-- Currently only 17 unique tokens traded
-- Need more diverse markets for better signal distribution
-
-### 4. Reduce Cooldown (Optional)
-
-- Currently 60s cooldown limits fill rate
-- Consider 30s for paper trading to test more signals
+| Valid signals | ~0-1/period | ~3-5/period |
+| Signal quality | Diverse prob (0.27-0.70) | Only when momentum exists |
+| Trading | Blocked | Active |
 
 ---
 

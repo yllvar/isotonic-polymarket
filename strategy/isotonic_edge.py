@@ -286,16 +286,17 @@ class IsotonicEdgeStrategy:
                     avg_cost = stats["avg_cost"]
                     pnl_pct = (curr_mid - avg_cost) / avg_cost if avg_cost > 0 else 0
                     
-                # 1. Take Profit (+20% gain -> Scale out 33%)
-                if pnl_pct >= 0.20:
-                    await self.order_manager.close_position(token, pct=0.33, label="TAKE_PROFIT")
-                    continue # Don't double-trigger
-                    
-                # 2. Stop Loss (-15% loss -> Exit 100%)
-                if pnl_pct <= -0.15:
-                    await self.order_manager.close_position(token, pct=1.0, label="STOP_LOSS")
-                    continue
+                    # 1. Take Profit (+20% gain -> Scale out 33%)
+                    if pnl_pct >= 0.20:
+                        await self.order_manager.close_position(token, pct=0.33, label="TAKE_PROFIT")
+                        continue # Don't double-trigger
                         
+                    # 2. Stop Loss (-15% loss -> Exit 100%)
+                    if pnl_pct <= -0.15:
+                        await self.order_manager.close_position(token, pct=1.0, label="STOP_LOSS")
+                        continue
+                        
+                    # 3. Stale Signal: No edge for > 1 hour
                     if stats["age_seconds"] >= 3600:
                         edge_res = self.latest_edge.get(token)
                         edge_bps = abs(edge_res["edge_bps"]) if edge_res else 0
@@ -303,7 +304,7 @@ class IsotonicEdgeStrategy:
                             await self.order_manager.close_position(token, pct=1.0, label="STALE_EXIT")
                             continue
 
-                    # 3. Dust Cleaning: Liquidate positions worth less than MIN_POSITION_VALUE (e.g. $2.00)
+                    # 4. Dust Cleaning: Liquidate positions worth less than MIN_POSITION_VALUE (e.g. $2.00)
                     from core.config import MIN_POSITION_VALUE
                     mtm_val = stats["size"] * curr_mid
                     if mtm_val < MIN_POSITION_VALUE and stats["age_seconds"] > 300: # Wait 5m before cleaning

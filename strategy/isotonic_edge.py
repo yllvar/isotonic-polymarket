@@ -249,7 +249,7 @@ class IsotonicEdgeStrategy:
                 # Update cooldown IMMEDIATELY before await to block microsecond re-entry
                 self.last_order_time[token] = current_time
                 logger.info(f"TRADE SIGNAL for {token}: {edge_result}")
-                await self.order_manager.execute_trade_signal(token, edge_result, current_time=current_time)
+                await self.order_manager.execute_trade_signal(token, edge_result, current_time=current_time, orderbook=orderbook)
             else:
                 logger.debug(f"Trade blocked by cooldown for {token}: {current_time - self.last_order_time.get(token, 0)}s < 60s")
         elif edge_result:

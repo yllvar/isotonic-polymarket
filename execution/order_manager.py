@@ -108,12 +108,12 @@ class OrderManager:
         finally:
             self._is_training = False
         
-    async def place_order(self, token_id, side, price, size, current_time=None):
+    async def place_order(self, token_id, side, price, size, current_time=None, orderbook=None):
         logger.info(f"Placing order: {side} {size} of {token_id} at {price:.4f}")
         
         if not self.client:
             # Paper trading / mock execution via tracker
-            return await self.tracker.add_order(token_id, side, price, size, current_time=current_time)
+            return await self.tracker.add_order(token_id, side, price, size, current_time=current_time, orderbook=orderbook)
             
         try:
             # We must use asyncio.to_thread because py_clob_client HTTP requests are mostly synchronous 
@@ -170,7 +170,7 @@ class OrderManager:
             logger.error(f"Failed to fetch balance: {e}")
             return 0.0
 
-    async def execute_trade_signal(self, token_id, edge_result, current_time=None):
+    async def execute_trade_signal(self, token_id, edge_result, current_time=None, orderbook=None):
         signal = edge_result["signal"]
         if signal == "NO_TRADE":
             return
@@ -223,7 +223,7 @@ class OrderManager:
         if size < 1:
             return
             
-        await self.place_order(token_id, side, price, size, current_time=current_time)
+        await self.place_order(token_id, side, price, size, current_time=current_time, orderbook=orderbook)
         
     async def process_tick(self, token_id, book, current_time=None):
         """Forwards orderbook updates to internal matching engine if initialized."""

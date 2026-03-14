@@ -144,7 +144,58 @@ class OrderTracker:
         else:
             self.token_fees[token_id] = {"rate": 0.0, "exp": 0} # No fees
 
-    async def add_order(self, token_id, side, price, size, current_time=None):
+    def calculate_slippage_fill_price(self, orderbook, side, limit_price, size):
+        """
+        Calculate actual fill price by walking the orderbook (like real trading).
+        This simulates realistic slippage in paper trading.
+        
+        Args:
+            orderbook: OrderBook object with asks/bids
+            side: "BUY" or "SELL" 
+            limit_price: The limit price for the order
+            size: Order size in shares
+            
+        Returns:
+            Tuple of (fill_price, actual_size) - actual_size may be less than requested if insufficient liquidity
+        """
+        if not orderbook:
+            return limit_price, size
+            
+        target_book = orderbook.asks if side == "BUY" else orderbook.bids
+        if not target_book:
+            return limit_price, size
+            
+        sorted_prices = sorted(target_book.keys())
+        if side == "SELL":
+            sorted_prices.reverse()  # SELL fills against highest bids first
+            
+        remaining_size = size
+        total_filled_cost = 0.0
+        
+        for p in sorted_prices:
+            # Check limit price
+            if side == "BUY" and p > limit_price:
+                break
+            if side == "SELL" and p < limit_price:
+                break
+                
+            available_at_p = float(target_book[p])
+            fill_at_level = min(remaining_size, available_at_p)
+            
+            total_filled_cost += fill_at_level * p
+            remaining_size -= fill_at_level
+            
+            if remaining_size <= 0:
+                break
+                
+        actual_size = size - remaining_size
+        if actual_size <= 0:
+            return limit_price, 0  # No fill possible
+            
+        fill_price = total_filled_cost / actual_size
+        return fill_price, actual_size
+
+    async def add_order(self, token_id, side, price, size, current_time=None, orderbook=None):
         async with self.lock:
             side = side.upper()
             if current_time is None: current_time = time.time()
@@ -190,40 +241,64 @@ class OrderTracker:
             }
             self.pending_orders[order_id] = order
             
+            # For paper trading with realistic slippage:
+            # If orderbook provided to add_order, calculate slippage-adjusted price
+            # and store it with the order. Then process_tick will use it.
+            slippage_fill_price = None
+            slippage_actual_size = None
+            if orderbook is not None:
+                slippage_fill_price, slippage_actual_size = self.calculate_slippage_fill_price(
+                    orderbook, side, float(price), float(size)
+                )
+                order["slippage_fill_price"] = slippage_fill_price
+                order["slippage_actual_size"] = slippage_actual_size
+                if slippage_actual_size <= 0:
+                    logger.warning(f"[PAPER] No fill possible - insufficient liquidity at limit price ${price:.3f}")
+                    del self.pending_orders[order_id]
+                    return {"status": "error", "message": "Insufficient liquidity"}
+                if slippage_actual_size < float(size):
+                    logger.info(f"[PAPER] Partial fill expected: {slippage_actual_size:.2f}/{size:.2f} shares")
+                    
+            logger.info(f"[PAPER] Order placed: {side} {size:.2f} shares of {token_id} @ ${price:.3f}" +
+                (f" (slippage adj: ${slippage_fill_price:.4f})" if slippage_fill_price else ""))
+            
             # For paper trading: execute immediately at limit price (market order simulation)
             # This ensures orders fill without waiting for orderbook matching
-            logger.info(f"[PAPER] Order placed (will execute): {side} {size:.2f} shares of {token_id} @ ${price:.3f}")
+            # Use slippage-adjusted price if available, otherwise use limit price
+            fill_price = slippage_fill_price if slippage_fill_price is not None else float(price)
+            actual_size = slippage_actual_size if slippage_actual_size is not None else float(size)
             
             # Create a synthetic fill record
             fill_record = {
                 "id": order_id,
                 "token_id": token_id,
                 "side": side,
-                "fill_price": float(price),
-                "actual_size": float(size),
-                "fee_usdc": float(self.calculate_fee(token_id, float(size), float(price))),
+                "fill_price": fill_price,
+                "actual_size": actual_size,
+                "fee_usdc": float(self.calculate_fee(token_id, actual_size, fill_price)),
                 "fill_time": current_time
             }
             self.filled_orders.append(fill_record)
             
             # Update balance and positions
-            size_dec = Decimal(str(size))
-            price_dec = Decimal(str(price))
+            size_dec = Decimal(str(actual_size))
+            price_dec = Decimal(str(fill_price))
             fee_usdc = Decimal(str(fill_record["fee_usdc"]))
             
             if side == "BUY":
                 self.virtual_balance -= (size_dec * price_dec) + fee_usdc
-                self.positions[token_id] = self.positions.get(token_id, 0.0) + size
+                self.positions[token_id] = self.positions.get(token_id, 0.0) + actual_size
             else:  # SELL
                 self.virtual_balance += (size_dec * price_dec) - fee_usdc
-                self.positions[token_id] = self.positions.get(token_id, 0.0) - size
+                self.positions[token_id] = self.positions.get(token_id, 0.0) - actual_size
             
             # Clear pending order
             del self.pending_orders[order_id]
             
             # Log to CSV
             await self.trade_logger.log_trade(fill_record, float(self.virtual_balance))
-            logger.info(f"[PAPER] FILLED: {side} {size:.2f} @ ${price:.3f}, Balance: ${float(self.virtual_balance):.2f}")
+            slipnote = f", slippage: {abs(fill_price - price)/price*100:.2f}%" if slippage_fill_price else ""
+            logger.info(f"[PAPER] FILLED: {side} {actual_size:.2f} @ ${fill_price:.4f}{slipnote}, Balance: ${float(self.virtual_balance):.2f}")
             
             return {"status": "success", "order_id": order_id, "filled": True}
 

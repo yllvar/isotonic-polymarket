@@ -12,9 +12,10 @@ PAPER_TRADE = os.getenv("PAPER_TRADE", "True").lower() in ("true", "1", "yes", "
 WALLET_ADDRESS = os.getenv("WALLET_ADDRESS", "")
 PRIVATE_KEY = os.getenv("PRIVATE_KEY", "")
 MODEL_PATH = os.getenv("MODEL_PATH", "")
-MAX_KELLY_FRACTION = float(os.getenv("MAX_KELLY_FRACTION", "0.05"))
+MAX_KELLY_FRACTION = float(os.getenv("MAX_KELLY_FRACTION", "0.02"))  # 2% Kelly
 MIN_SIGNAL_EDGE = float(os.getenv("MIN_SIGNAL_EDGE", "0.08")) # 8% / 800 bps from 0.5 (optimized)
-MAX_COLLATERAL_RATIO = float(os.getenv("MAX_COLLATERAL_RATIO", "0.40")) # 40% cap
+MAX_COLLATERAL_RATIO = float(os.getenv("MAX_COLLATERAL_RATIO", "0.70")) # 70% cap - aggressive
+MIN_MARKET_PRICE = float(os.getenv("MIN_MARKET_PRICE", "0.10")) # Skip markets < 10 cents
 MAX_EDGE_BPS = float(os.getenv("MAX_EDGE_BPS", "5000"))  # 50% = 5000 bps hard cap on edge signals
 MAX_POSITION_SHARES = float(os.getenv("MAX_POSITION_SHARES", "50"))  # Max shares per token
 MIN_POSITION_VALUE = float(os.getenv("MIN_POSITION_VALUE", "2.0"))     # Clean positions worth < $2.00

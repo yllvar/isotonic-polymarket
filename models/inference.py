@@ -27,11 +27,11 @@ class PolymarketModel:
             features_dict["spread_z"],
             features_dict["mean_revert"],
             features_dict["rsi"],
-            features_dict.get("volume_ratio_30", features_dict.get("volume_ratio_5", 1.0)),
-            features_dict.get("volume_momentum_5", 0.0),
-            features_dict.get("volume_volatility_10", 0.0),
-            features_dict.get("volume_imbalance_30", features_dict.get("volume_imbalance", 1.0)),
-            features_dict.get("dollar_volume_momentum_5", 0.0)
+            features_dict["volume_ratio_30"],
+            features_dict["volume_momentum_5"],
+            features_dict["volume_volatility_10"],
+            features_dict["volume_imbalance_30"],
+            features_dict["dollar_volume_momentum_5"]
         ]], dtype=np.float32)
         
         try:

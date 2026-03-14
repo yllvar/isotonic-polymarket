@@ -83,6 +83,12 @@ python visualize_data.py            # Generate analysis graphs
 # Analyze trading performance
 python analyze_paper_trades.py      # Analyze paper trading results
 python analyze_bench_trades.py      # Analyze bench trading results
+
+### Robustness & Audit Utilities
+The `scripts/` directory contains tools for operational resilience:
+- `python scripts/export_episodes.py`: Export structured training data from SQLite.
+- `python scripts/compare_pnl.py`: Compare Paper vs. Bench PnL for divergence analysis.
+- `python scripts/sync_clob.py`: (Internal) Foundation for live state reconciliation.
 ```
 
 ### Code Style Guidelines
@@ -116,7 +122,14 @@ from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
 # Local imports
 from core.config import POLY_REST_API, POLY_WS_API
 from core.utils import calculate_kelly_fraction
-from execution.order_tracker = OrderTracker
+from execution.order_tracker import OrderTracker
+from execution.order_manager import OrderManager
+# ...
+tracker = OrderTracker()
+order_manager = OrderManager(client, tracker=tracker)
+# State modifications must be awaited
+await tracker.add_order(token_id, "BUY", 0.5, 10.0)
+await order_manager.process_tick(token_id, book)
 ```
 
 #### Type Hints
@@ -234,6 +247,20 @@ async def fetch_multiple_endpoints(urls: List[str]) -> List[Dict]:
 - Provide sensible defaults in code
 - Document all configuration options
 - Never commit secrets to version control
+
+##### Key Configuration Options
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `MAX_KELLY_FRACTION` | 0.02 | Kelly criterion fraction (2% - conservative) |
+| `MAX_COLLATERAL_RATIO` | 0.70 | Max collateral for shorts (70% - aggressive) |
+| `MIN_MARKET_PRICE` | 0.10 | Skip markets below $0.10 |
+| `MIN_SIGNAL_EDGE` | 0.08 | Min edge threshold (8% from 0.5) |
+| `MAX_EDGE_BPS` | 5000 | Max edge in bps (50%) |
+| `MAX_POSITION_SHARES` | 50 | Max shares per token |
+| `MIN_POSITION_VALUE` | 2.0 | Min position value before cleanup |
+| `MIN_LIQUIDITY` | 10000 | Min market liquidity ($10k) |
+| `MIN_DAYS_TO_SETTLEMENT` | 7 | Min days until market settles |
 
 #### Trading-Specific Guidelines
 - All monetary values should use `float` for precision (USDC has 6 decimals)

@@ -100,8 +100,8 @@ class OrderTracker:
                 self.virtual_balance += common_dec
                 
                 # Log the UNMINT event for both sides to keep the CSV synchronized
-                self.trade_logger.log_event(token_id, "UNMINT", 1.0, common, 0.0, float(self.virtual_balance), timestamp=current_time)
-                self.trade_logger.log_event(match_id, "UNMINT", 1.0, common, 0.0, float(self.virtual_balance), timestamp=current_time)
+                await self.trade_logger.log_event(token_id, "UNMINT", 1.0, common, 0.0, float(self.virtual_balance), timestamp=current_time)
+                await self.trade_logger.log_event(match_id, "UNMINT", 1.0, common, 0.0, float(self.virtual_balance), timestamp=current_time)
                 
                 logger.info(f"[PAPER] UNMINT: Redeemed {common:.2f} pairs for ${common:.2f} USDC.")
 
@@ -125,7 +125,7 @@ class OrderTracker:
             logger.info(f"[BENCH] SETTLEMENT: {token_id} resolved to {outcome_price}. Portfolio position expired worthless.")
             
         # Log the settlement event
-        self.trade_logger.log_event(token_id, "SETTLEMENT", float(outcome_price), float(shares), 0.0, float(self.virtual_balance), timestamp=current_time)
+        await self.trade_logger.log_event(token_id, "SETTLEMENT", float(outcome_price), float(shares), 0.0, float(self.virtual_balance), timestamp=current_time)
 
 
     def get_collateral_ratio(self):
@@ -189,8 +189,43 @@ class OrderTracker:
                 "status": "PENDING"
             }
             self.pending_orders[order_id] = order
-            logger.info(f"[PAPER] Order placed: {side} {size:.2f} shares of {token_id} @ ${price:.3f}")
-            return {"status": "success", "order_id": order_id}
+            
+            # For paper trading: execute immediately at limit price (market order simulation)
+            # This ensures orders fill without waiting for orderbook matching
+            logger.info(f"[PAPER] Order placed (will execute): {side} {size:.2f} shares of {token_id} @ ${price:.3f}")
+            
+            # Create a synthetic fill record
+            fill_record = {
+                "id": order_id,
+                "token_id": token_id,
+                "side": side,
+                "fill_price": float(price),
+                "actual_size": float(size),
+                "fee_usdc": float(self.calculate_fee(token_id, float(size), float(price))),
+                "fill_time": current_time
+            }
+            self.filled_orders.append(fill_record)
+            
+            # Update balance and positions
+            size_dec = Decimal(str(size))
+            price_dec = Decimal(str(price))
+            fee_usdc = Decimal(str(fill_record["fee_usdc"]))
+            
+            if side == "BUY":
+                self.virtual_balance -= (size_dec * price_dec) + fee_usdc
+                self.positions[token_id] = self.positions.get(token_id, 0.0) + size
+            else:  # SELL
+                self.virtual_balance += (size_dec * price_dec) - fee_usdc
+                self.positions[token_id] = self.positions.get(token_id, 0.0) - size
+            
+            # Clear pending order
+            del self.pending_orders[order_id]
+            
+            # Log to CSV
+            await self.trade_logger.log_trade(fill_record, float(self.virtual_balance))
+            logger.info(f"[PAPER] FILLED: {side} {size:.2f} @ ${price:.3f}, Balance: ${float(self.virtual_balance):.2f}")
+            
+            return {"status": "success", "order_id": order_id, "filled": True}
 
     def get_pending_size(self, token_id, side):
         """Calculates total shares of a token currently in the PENDING state for a specific side."""
@@ -386,8 +421,8 @@ class OrderTracker:
                             if match_id:
                                 self.positions[match_id] = self.positions.get(match_id, 0.0) + short_size
                                 # Log the MINT event for BOTH sides to ensure state reconstruction accuracy
-                                self.trade_logger.log_event(token_id, "MINT", 1.0, short_size, 0.0, float(self.virtual_balance))
-                                self.trade_logger.log_event(match_id, "MINT", 1.0, short_size, 0.0, float(self.virtual_balance))
+                                await self.trade_logger.log_event(token_id, "MINT", 1.0, short_size, 0.0, float(self.virtual_balance))
+                                await self.trade_logger.log_event(match_id, "MINT", 1.0, short_size, 0.0, float(self.virtual_balance))
                                 logger.info(f"[PAPER] MINT: Locked $1.00 USDC to mint 1 share of {token_id} and {match_id}.")
                             
                             # Artificially bump position so subtraction works seamlessly
@@ -408,7 +443,7 @@ class OrderTracker:
                         self.avg_cost[token_id] = 0.0
                         self.entry_timestamps.pop(token_id, None)
 
-                    self.trade_logger.log_trade(fill_record, float(self.virtual_balance))
+                    await self.trade_logger.log_trade(fill_record, float(self.virtual_balance))
                     logger.info(f"[PAPER] {order['status']}: {actual_size:.2f} of {token_id} @ ${fill_price:.4f}. Fee: ${fee_usdc:.4f} USDC. V-Balance: ${float(self.virtual_balance):.2f} Pos: {self.positions.get(token_id, 0.0):.2f}")
                     
                     # After fill, check if we can unmint/redeem any pairs

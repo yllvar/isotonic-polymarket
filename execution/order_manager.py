@@ -213,14 +213,14 @@ class OrderManager:
             logger.warning("Insufficient USDC balance to execute trade.")
             return
 
-        kelly = Decimal(str(min(edge_result["kelly_size"], MAX_KELLY_FRACTION)))
-        trade_usd_amount = available_capital * kelly        
+        kelly = float(min(edge_result["kelly_size"], MAX_KELLY_FRACTION))
+        trade_usd_amount = float(available_capital) * kelly        
         # Polymarket sizes are ordered in terms of shares, not raw USDC
-        price = Decimal(str(edge_result["market_price"]))
-        size = float(trade_usd_amount / price) if price > 0 else 0
+        price = float(edge_result["market_price"])
+        size = trade_usd_amount / price if price > 0 else 0
         
         # If size is too small, skip
-        if size < 5:
+        if size < 1:
             return
             
         await self.place_order(token_id, side, price, size, current_time=current_time)

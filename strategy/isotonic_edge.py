@@ -114,6 +114,26 @@ class IsotonicEdgeStrategy:
         if features_dict is None:
             # Need more data to populate initial rolling windows
             return
+        
+        # Skip tiny/illiquid markets - avoid trading on markets < MIN_MARKET_PRICE
+        from core.config import MIN_MARKET_PRICE
+        if not (MIN_MARKET_PRICE <= mid <= (1 - MIN_MARKET_PRICE)):
+            # Market too close to 0 or 1 - skip
+            return
+        
+        # Check we have enough data points before trading (cold start)
+        # The feature engine requires 50 spreads, 30 mids, 14 diffs, 50 volumes
+        # If any feature is still at default/zero, we may not have enough data yet
+        # But we also don't want to block trading entirely - model can work with small values
+        # Only block if ALL key features are exactly zero (clear cold start)
+        all_features_near_zero = (
+            features_dict.get("momentum_5", 1) == 0 and
+            features_dict.get("momentum_20", 1) == 0 and
+            features_dict.get("vol_10", 1) == 0
+        )
+        if all_features_near_zero:
+            # Clear cold start - skip this tick
+            return
             
         sentiment = self.current_sentiment.get(token, 0.0)
         is_yes = self.token_is_yes.get(token, True)
@@ -141,10 +161,18 @@ class IsotonicEdgeStrategy:
                 logger.debug(f"Combined edge for {token} ({combined_edge*10000:.0f} bps) exceeds safety cap. Clamping.")
                 combined_edge = (MAX_EDGE_BPS / 10000.0) if combined_edge > 0 else (-MAX_EDGE_BPS / 10000.0)
 
-            # Update signal based on combined absolute edge
-            if combined_edge >= MIN_SIGNAL_EDGE:
+            # Update signal based on model's probability direction (not edge magnitude)
+            # Model predicts: prob = P(direction = UP)
+            # For YES token: prob > 0.5 + threshold → BUY_YES (price will go up)
+            # For YES token: prob < 0.5 - threshold → BUY_NO (price will go down = sell YES)
+            # For NO token: prob > 0.5 + threshold → BUY_NO (YES going up means NO goes down)
+            # For NO token: prob < 0.5 - threshold → BUY_YES (YES going down means NO goes up)
+            model_prob = edge_result.get("model_prob", 0.5)
+            if model_prob >= 0.5 + MIN_SIGNAL_EDGE:
+                # Model says UP
                 edge_result["signal"] = "BUY_YES" if is_yes else "BUY_NO"
-            elif combined_edge <= -MIN_SIGNAL_EDGE:
+            elif model_prob <= 0.5 - MIN_SIGNAL_EDGE:
+                # Model says DOWN
                 edge_result["signal"] = "BUY_NO" if is_yes else "BUY_YES"
             else:
                 edge_result["signal"] = "NO_TRADE"

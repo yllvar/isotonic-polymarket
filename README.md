@@ -5,7 +5,7 @@ A production-grade Python algorithmic trading bot that leverages the Polymarket 
 ## Features
 
 - **Asynchronous Execution**: Connects to the primary Polymarket Orderbook WebSockets scaling across high-volume active markets concurrently.
-- **NLP Sentiment Engine**: Spins up a discrete multiprocess worker subscribing to live Crypto News RSS feeds, utilizing `vaderSentiment` to measure dynamic global NLP impacts on token probability.
+- **NLP Sentiment Engine**: Spins up a discrete multiprocess worker subscribing to live Crypto News RSS feeds, utilizing **FinBERT** (with VADER fallback) to measure dynamic global NLP impacts on token probability.
 - **Walk-Forward Paper Trading**: Simulates a live continuous L2 exchange tracking mock partial fills, walking depth curves for specific slip margins, and tracking localized virtual PnL portfolios.
 - **Microstructure Fee Simulation**: Perfectly calculates the official Polymarket deterministic Maker/Taker Fee parameters (handling `feeRate` modifications between Crypto vs Sports markets uniquely) prior to fill recognition.
 - **Historical Subgraph ML Training**: Leverages the official Polymarket GraphQL Goldsky indexers to seamlessly query historical on-chain `ordersMatchedEvents`, generating dense, real-world execution-price time series data for calibrating edge thresholds.
@@ -17,14 +17,14 @@ A production-grade Python algorithmic trading bot that leverages the Polymarket 
 Uses feature engineering algorithms (Mid/Spread momentum, z-scores, RSI) and streams real-time updates through a Gradient Boosting model. It generates directional output predictions specifying optimal Kelly-criterion trade sizing based on edge from random chance (|pred - 0.5|).
 
 ### 2. Walk-Forward Simulator (`OrderTracker`)
-Rather than burning real USDC during testing, the `main.py` entrypoint defaults to `PAPER_TRADE=True`. The `OrderTracker` locally stores Limit Orders against L2 data streams. If the spread crosses the defined limit boundary (subject to localized fee mathematics), a successful simulated "fill" is continuously appended to `logs/paper_trades.csv`.
+Rather than burning real USDC during testing, the `main.py` entrypoint defaults to `PAPER_TRADE=True`. The `OrderTracker` locally stores Limit Orders against L2 data streams. It handles **concurrency safely** via `asyncio.Lock` and logs trades asynchronously to `logs/paper_trades.csv`.
 
 ### 3. Model Training (`train_model.py`)
 The model is trained on directional targets to predict price movement direction:
 - Uses future snapshot price (horizon ~15 min) as target
 - Balanced classes (50/50 positive/negative)
 - Edge calculation: |pred - 0.5| (distance from random chance)
-- Signal: pred >= 0.58 → BUY_YES, pred <= 0.42 → BUY_NO
+- Signal: pred >= 0.5 + MIN_SIGNAL_EDGE → BUY_YES, pred <= 0.5 - MIN_SIGNAL_EDGE → BUY_NO
 
 ## Quick Start
 ```bash

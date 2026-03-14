@@ -19,7 +19,8 @@ class PolymarketModel:
             return None
           
         # Excluding sentiment from model input (weak correlation with targets)
-        # Feature order must match train_model.py: ["momentum_5", "momentum_20", "vol_10", "spread_z", "mean_revert", "rsi", "volume_ratio_30", "volume_momentum_5", "volume_volatility_10", "volume_imbalance_30", "dollar_volume_momentum_5"]
+        # Feature order must match train_model.py: ["momentum_5", "momentum_20", "vol_10", "spread_z", "mean_revert", "rsi", "volume_ratio", "volume_momentum_5", "volume_volatility_10", "volume_imbalance", "dollar_volume_momentum_5"]
+        # Note: features/incremental.py provides volume_ratio_5 and volume_imbalance (not _30)
         feature_vector = np.array([[
             features_dict["momentum_5"],
             features_dict["momentum_20"],
@@ -27,11 +28,11 @@ class PolymarketModel:
             features_dict["spread_z"],
             features_dict["mean_revert"],
             features_dict["rsi"],
-            features_dict["volume_ratio_30"],
-            features_dict["volume_momentum_5"],
-            features_dict["volume_volatility_10"],
-            features_dict["volume_imbalance_30"],
-            features_dict["dollar_volume_momentum_5"]
+            features_dict.get("volume_ratio_5", features_dict.get("volume_ratio_30", features_dict.get("volume_ratio", 1.0))),
+            features_dict.get("volume_momentum_5", 0.0),
+            features_dict.get("volume_volatility_10", 0.0),
+            features_dict.get("volume_imbalance", features_dict.get("volume_imbalance_30", 1.0)),
+            features_dict.get("dollar_volume_momentum_5", 0.0)
         ]], dtype=np.float32)
         
         try:

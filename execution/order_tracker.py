@@ -158,12 +158,22 @@ class OrderTracker:
         Returns:
             Tuple of (fill_price, actual_size) - actual_size may be less than requested if insufficient liquidity
         """
+        from core.config import PAPER_SLIPPAGE_TOLERANCE
+        
         if not orderbook:
             return limit_price, size
             
         target_book = orderbook.asks if side == "BUY" else orderbook.bids
         if not target_book:
             return limit_price, size
+        
+        # Calculate worst acceptable price (limit + tolerance)
+        # For BUY: worst price = limit * (1 + tolerance) - pay more than limit
+        # For SELL: worst price = limit * (1 - tolerance) - accept less than limit
+        if side == "BUY":
+            worst_price = limit_price * (1 + PAPER_SLIPPAGE_TOLERANCE)
+        else:
+            worst_price = limit_price * (1 - PAPER_SLIPPAGE_TOLERANCE)
             
         sorted_prices = sorted(target_book.keys())
         if side == "SELL":
@@ -173,10 +183,10 @@ class OrderTracker:
         total_filled_cost = 0.0
         
         for p in sorted_prices:
-            # Check limit price
-            if side == "BUY" and p > limit_price:
+            # Check worst acceptable price (allows slippage up to tolerance)
+            if side == "BUY" and p > worst_price:
                 break
-            if side == "SELL" and p < limit_price:
+            if side == "SELL" and p < worst_price:
                 break
                 
             available_at_p = float(target_book[p])

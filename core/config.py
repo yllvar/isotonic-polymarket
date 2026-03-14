@@ -28,6 +28,9 @@ MIN_MOMENTUM_5 = float(os.getenv("MIN_MOMENTUM_5", "0.02"))
 MIN_MOMENTUM_20 = float(os.getenv("MIN_MOMENTUM_20", "0.03"))
 MIN_EDGE_BPS_FILTER = float(os.getenv("MIN_EDGE_BPS_FILTER", "1500")) # 1500 bps
 
+# Slippage Model (Paper Trading)
+PAPER_SLIPPAGE_TOLERANCE = float(os.getenv("PAPER_SLIPPAGE_TOLERANCE", "0.05"))  # Allow fills up to 5% worse than limit
+
 # Mean Reversion Parameters (for flat market regime)
 MIN_MEAN_REVERT = float(os.getenv("MIN_MEAN_REVERT", "0.02"))  # 2% away from mean
 MEAN_REVERT_EDGE_MULT = float(os.getenv("MEAN_REVERT_EDGE_MULT", "0.3"))  # Edge multiplier

@@ -258,9 +258,13 @@ class OrderTracker:
                     return {"status": "error", "message": "Insufficient liquidity"}
                 if slippage_actual_size < float(size):
                     logger.info(f"[PAPER] Partial fill expected: {slippage_actual_size:.2f}/{size:.2f} shares")
-                    
-            logger.info(f"[PAPER] Order placed: {side} {size:.2f} shares of {token_id} @ ${price:.3f}" +
-                (f" (slippage adj: ${slippage_fill_price:.4f})" if slippage_fill_price else ""))
+            
+            # Log order placement
+            if slippage_fill_price is not None:
+                slip_pct = abs(slippage_fill_price - price)/price*100
+                logger.info(f"[PAPER] Order placed: {side} {size:.2f} shares of {token_id} @ ${price:.3f} (slippage adj: ${slippage_fill_price:.4f}, {slip_pct:.1f}%)")
+            else:
+                logger.info(f"[PAPER] Order placed: {side} {size:.2f} shares of {token_id} @ ${price:.3f} (no orderbook - limit price)")
             
             # For paper trading: execute immediately at limit price (market order simulation)
             # This ensures orders fill without waiting for orderbook matching

@@ -161,12 +161,12 @@ class OrderTracker:
         from core.config import PAPER_SLIPPAGE_TOLERANCE
         
         if not orderbook:
-            logger.warning(f"[SLIPPAGE] No orderbook provided, using limit price")
+            logger.warning(f"[SLIPPAGE] No orderbook provided for {token_id}, using limit price (NO SLIPPAGE)")
             return limit_price, size
             
         target_book = orderbook.asks if side == "BUY" else orderbook.bids
         if not target_book:
-            logger.warning(f"[SLIPPAGE] No {'asks' if side == 'BUY' else 'bids'} in orderbook, using limit price")
+            logger.warning(f"[SLIPPAGE] No {'asks' if side == 'BUY' else 'bids'} in orderbook for {token_id}, using limit price (NO SLIPPAGE)")
             return limit_price, size
         
         # Calculate worst acceptable price (limit + tolerance)
@@ -202,11 +202,13 @@ class OrderTracker:
                 
         actual_size = size - remaining_size
         if actual_size <= 0:
-            logger.debug(f"[SLIPPAGE] No fill: best_price={sorted_prices[0] if sorted_prices else 'none'}, worst_acceptable={worst_price:.4f}, limit={limit_price:.4f}")
+            best_price = sorted_prices[0] if sorted_prices else 'none'
+            worst_acceptable = worst_price
+            logger.warning(f"[SLIPPAGE] No fill: token={token_id}, side={side}, size={size}, best_price={best_price}, worst_acceptable={worst_acceptable:.4f}, limit={limit_price:.4f}, asks={dict(list(target_book.items())[:3])}")
             return limit_price, 0  # No fill possible
             
         fill_price = total_filled_cost / actual_size
-        logger.debug(f"[SLIPPAGE] Filled: size={actual_size}/{size}, price={fill_price:.4f}, limit={limit_price:.4f}")
+        logger.warning(f"[SLIPPAGE] Filled: token={token_id}, size={actual_size}/{size}, fill_price={fill_price:.4f}, limit={limit_price:.4f}")
         return fill_price, actual_size
 
     async def add_order(self, token_id, side, price, size, current_time=None, orderbook=None):

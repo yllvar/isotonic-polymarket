@@ -107,7 +107,7 @@ async def run_bench(days=1, overrides=None):
                 is_yes = next((m["is_yes"] for m in markets_meta if m["token_id"] == t_id), True)
                 payout_price = outcome if is_yes else (1.0 - outcome)
                 
-                order_manager.tracker.handle_settlement(t_id, payout_price, current_time=ts)
+                await order_manager.tracker.handle_settlement(t_id, payout_price, current_time=ts)
 
     # 5. Calculate Mark-to-Market (MTM) for open positions
     mtm_value = Decimal("0.0")

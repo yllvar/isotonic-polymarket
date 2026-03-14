@@ -105,7 +105,7 @@ class OrderTracker:
                 
                 logger.info(f"[PAPER] UNMINT: Redeemed {common:.2f} pairs for ${common:.2f} USDC.")
 
-    def handle_settlement(self, token_id, outcome_price, current_time=None):
+    async def handle_settlement(self, token_id, outcome_price, current_time=None):
         """
         Payout winning contracts at settlement.
         outcome_price is 1.0 for WIN, 0.0 for LOSS.

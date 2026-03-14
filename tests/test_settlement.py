@@ -1,10 +1,12 @@
 import pytest
+import asyncio
 import os
 from decimal import Decimal
 from execution.order_tracker import OrderTracker
 from data.websocket_client import OrderBook
 
-def test_settlement_payout():
+@pytest.mark.asyncio
+async def test_settlement_payout():
     """Verify that handle_settlement correctly pays out winners and clears losers."""
     tracker = OrderTracker(trade_log_path="/tmp/test_settlement.csv", load_state=False)
     tracker.virtual_balance = Decimal("100.0")
@@ -18,8 +20,8 @@ def test_settlement_payout():
     book = OrderBook(token_yes)
     book.asks = {0.60: 100}
     
-    tracker.add_order(token_yes, "BUY", 0.60, 10)
-    tracker.process_tick(token_yes, book, current_time=1000)
+    await tracker.add_order(token_yes, "BUY", 0.60, 10)
+    await tracker.process_tick(token_yes, book, current_time=1000)
     
     # Check inventory
     assert tracker.positions[token_yes] == 10
@@ -31,7 +33,7 @@ def test_settlement_payout():
     bal_before = tracker.virtual_balance
     
     # 2. Settle YES at 1.0 (WIN)
-    tracker.handle_settlement(token_yes, 1.0, current_time=2000)
+    await tracker.handle_settlement(token_yes, 1.0, current_time=2000)
     
     # Position should be gone
     assert token_yes not in tracker.positions
@@ -39,14 +41,14 @@ def test_settlement_payout():
     assert tracker.virtual_balance == bal_before + Decimal("10.0")
     
     # 3. Repeat for a loss
-    tracker.add_order(token_yes, "BUY", 0.60, 10, current_time=3000)
-    tracker.process_tick(token_yes, book, current_time=3001)
+    await tracker.add_order(token_yes, "BUY", 0.60, 10, current_time=3000)
+    await tracker.process_tick(token_yes, book, current_time=3001)
     bal_before_loss = tracker.virtual_balance
     
-    tracker.handle_settlement(token_yes, 0.0, current_time=4000)
+    await tracker.handle_settlement(token_yes, 0.0, current_time=4000)
     assert token_yes not in tracker.positions
     # Balance should NOT increase
     assert tracker.virtual_balance == bal_before_loss
-    
+
 if __name__ == "__main__":
     pytest.main([__file__])

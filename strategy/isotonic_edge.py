@@ -169,11 +169,11 @@ class IsotonicEdgeStrategy:
             # For NO token: prob < 0.5 - threshold → BUY_YES (YES going down means NO goes up)
             model_prob = edge_result.get("model_prob", 0.5)
             
-            # FILTER: Skip default model_prob (~0.3585) when features are zero/flat
+            # FILTER: Skip default model_prob (~0.35-0.40) when features are zero/flat
             # Evidence: 80% of signals use this default, creating systematic bias
             # Use float() to ensure proper comparison with numpy.float64
             model_prob_float = float(model_prob)
-            if 0.34 < model_prob_float < 0.37:
+            if 0.33 < model_prob_float < 0.40:
                 logger.info(f"[SIGNAL FILTERED] Skipping default model_prob {model_prob_float:.4f} for {token[:20]}...")
                 edge_result["signal"] = "NO_TRADE"
             elif model_prob_float >= 0.5 + MIN_SIGNAL_EDGE:

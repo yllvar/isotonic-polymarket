@@ -161,12 +161,12 @@ class OrderTracker:
         from core.config import PAPER_SLIPPAGE_TOLERANCE
         
         if not orderbook:
-            logger.debug(f"[SLIPPAGE] No orderbook provided, using limit price")
+            logger.warning(f"[SLIPPAGE] No orderbook provided, using limit price")
             return limit_price, size
             
         target_book = orderbook.asks if side == "BUY" else orderbook.bids
         if not target_book:
-            logger.debug(f"[SLIPPAGE] No {'asks' if side == 'BUY' else 'bids'} in orderbook, using limit price")
+            logger.warning(f"[SLIPPAGE] No {'asks' if side == 'BUY' else 'bids'} in orderbook, using limit price")
             return limit_price, size
         
         # Calculate worst acceptable price (limit + tolerance)

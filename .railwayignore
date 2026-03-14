@@ -6,3 +6,4 @@ __pycache__/
 logs/
 .env
 data_lake/polymarket.db
+*.pkl

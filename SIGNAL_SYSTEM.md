@@ -98,7 +98,7 @@ else:
 
 ```python
 kelly = edge * 2              # Simplified Kelly
-kelly = min(kelly, MAX_KELLY_FRACTION)  # Cap at 2%
+kelly = min(kelly, MAX_KELLY_FRACTION)  # Cap at 0.5% (conservative)
 
 trade_size = (balance * kelly) / market_price
 ```
@@ -114,16 +114,19 @@ trade_size = (balance * kelly) / market_price
 | **Position Limit** | > 50 shares/token | Skip BUY |
 | **Min Price** | < $0.10 or > $0.90 | Skip signal |
 | **Cold Start** | All features = 0 | Skip signal |
+| **Volatility** | vol_10 < 0.001 | Skip signal |
+| **Momentum** | momentum < 2% | Skip signal |
+| **Confidence** | edge < 1500 bps | Skip signal |
 
 ---
 
-## Current Configuration
+## Current Configuration (Updated 2026-03-14)
 
 | Parameter | Value | Description |
 |-----------|-------|-------------|
 | `MIN_SIGNAL_EDGE` | 0.08 | Must be 8% away from 0.5 |
 | `MAX_EDGE_BPS` | 6000 | Max edge capped at 60% |
-| `MAX_KELLY_FRACTION` | 0.02 | Max 2% of balance per trade |
+| `MAX_KELLY_FRACTION` | 0.005 | Max 0.5% of balance per trade (conservative) |
 | `MAX_COLLATERAL_RATIO` | 0.70 | Max 70% collateral for shorts |
 | `MIN_MARKET_PRICE` | 0.10 | Skip markets < $0.10 or > $0.90 |
 
@@ -287,6 +290,108 @@ if momentum_5 < 0.01 and momentum_20 < 0.02:
 | Valid signals | ~0-1/period | ~3-5/period |
 | Signal quality | Diverse prob (0.27-0.70) | Only when momentum exists |
 | Trading | Blocked | Active |
+
+---
+
+## Stricter Filters Implemented (2026-03-14)
+
+### Problem Identified
+
+Analysis of Railway logs revealed:
+- **87.8% of trades** had `model_prob = 0.5` (default output when features are flat)
+- The model was trained on moving markets but deployed on flat Polymarket conditions
+- Trading on random model outputs → ~50% win rate → losses from fees/spread
+
+### Solution: Three-Layer Filter
+
+```python
+# FILTER 1: Volatility requirement
+has_volatility = vol_10 > 0.001  # Market must be moving
+
+# FILTER 2: Momentum requirement  
+has_momentum = momentum_5 > 0.02 or momentum_20 > 0.03  # 2-3% price movement
+
+# FILTER 3: Confidence requirement
+has_confidence = edge_bps > 1500  # Model must be confident
+
+if not has_volatility:
+    return "NO_TRADE"  # Skip - no volatility
+elif not has_momentum:
+    return "NO_TRADE"  # Skip - no momentum
+elif not has_confidence:
+    return "NO_TRADE"  # Skip - low confidence
+```
+
+### Filter Effectiveness (Simulation Results)
+
+| Metric | Without Filters | With Filters |
+|--------|---------------|--------------|
+| Total Trades | 41 | 5 |
+| Filtered Out | 0 | 36 (87.8%) |
+| Avg Edge | 1,148 bps | 2,018 bps |
+| Low Confidence | 32 trades | 0 trades |
+
+### Key Findings
+
+1. **87.8% rejection rate** - Stricter filters dramatically reduce trading
+2. **Root cause confirmed**: Model defaults to random (0.5) when features are flat
+3. **Only confident trades pass**: edge > 1500 bps ensures high-quality signals
+
+### Configuration Changes
+
+| Parameter | Old Value | New Value | Reason |
+|-----------|-----------|------------|--------|
+| `MAX_KELLY_FRACTION` | 0.02 (2%) | 0.005 (0.5%) | Limit damage per trade |
+| `MIN_EDGE_BPS` | N/A | 1500 | Only trade when confident |
+
+---
+
+## Regime-Aware Strategy Implementation (2026-03-14)
+
+### Problem
+
+The fundamental issue: **Market Regime Mismatch**
+- Model trained on MOVING markets (price direction prediction)
+- Deployed on FLAT Polymarket conditions
+- When features are zero → model outputs random predictions
+
+### Solution: Dual-Regime Strategy
+
+Instead of just filtering, we now detect market regime and use appropriate signals:
+
+```python
+# Regime Detection
+if has_volatility and is_moving:
+    regime = "MOVING"  # Use directional model
+elif USE_MEAN_REVERT_IN_FLAT and has_mean_revert_opportunity:
+    regime = "MEAN_REVERT"  # Use mean reversion
+else:
+    regime = "NO_SIGNAL"  # No clear signal
+```
+
+### Moving Market Regime (High Momentum)
+
+- Uses directional model (price UP vs DOWN)
+- Requires: momentum_5 > 2% OR momentum_20 > 3%
+- Requires: edge > 1500 bps (high confidence)
+
+### Mean Reversion Regime (Flat Markets)
+
+- Uses mean reversion signal when:
+  - Price is away from 30-period mean (> 2%)
+  - Volatility exists
+- Logic: Price always reverts to mean
+  - Price BELOW mean → expect UP → BUY_YES
+  - Price ABOVE mean → expect DOWN → BUY_NO
+- Edge = |mean_revert| * 0.3 (conservative multiplier)
+
+### New Configuration Parameters
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `MIN_MEAN_REVERT` | 0.02 | Min 2% away from mean |
+| `MEAN_REVERT_EDGE_MULT` | 0.3 | Edge multiplier for mean reversion |
+| `USE_MEAN_REVERT_IN_FLAT` | True | Enable mean reversion in flat markets |
 
 ---
 

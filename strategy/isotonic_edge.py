@@ -9,6 +9,10 @@ from execution.order_manager import OrderManager
 
 logger = logging.getLogger(__name__)
 
+def is_momentum_sufficient(momentum_5, momentum_20, min_m5=0.02, min_m20=0.03):
+    """Check if momentum exceeds thresholds."""
+    return abs(momentum_5) > min_m5 or abs(momentum_20) > min_m20
+
 class IsotonicEdgeStrategy:
     """
     Main strategy that glues together local orderbook events, incremental
@@ -154,46 +158,86 @@ class IsotonicEdgeStrategy:
             combined_edge = current_edge + mr_edge
             
             # 5. Safety Guardrails & Signal Update
-            from core.config import MIN_SIGNAL_EDGE, MAX_EDGE_BPS, MAX_KELLY_FRACTION
+            from core.config import (
+                MIN_SIGNAL_EDGE, MAX_EDGE_BPS, MAX_KELLY_FRACTION,
+                MIN_VOLATILITY, MIN_MOMENTUM_5, MIN_MOMENTUM_20, MIN_EDGE_BPS_FILTER,
+                MIN_MEAN_REVERT, MEAN_REVERT_EDGE_MULT, USE_MEAN_REVERT_IN_FLAT
+            )
             
-            # Re-cap the edge if MR overlay pushed it too far
-            if abs(combined_edge * 10000) > MAX_EDGE_BPS:
-                logger.debug(f"Combined edge for {token} ({combined_edge*10000:.0f} bps) exceeds safety cap. Clamping.")
-                combined_edge = (MAX_EDGE_BPS / 10000.0) if combined_edge > 0 else (-MAX_EDGE_BPS / 10000.0)
-
-            # Update signal based on model's probability direction (not edge magnitude)
-            # Model predicts: prob = P(direction = UP)
-            # For YES token: prob > 0.5 + threshold → BUY_YES (price will go up)
-            # For YES token: prob < 0.5 - threshold → BUY_NO (price will go down = sell YES)
-            # For NO token: prob > 0.5 + threshold → BUY_NO (YES going up means NO goes down)
-            # For NO token: prob < 0.5 - threshold → BUY_YES (YES going down means NO goes up)
+            # REGIEM DETECTION
+            momentum_5 = features_dict.get("momentum_5", 0)
+            momentum_20 = features_dict.get("momentum_20", 0)
+            vol_10 = abs(features_dict.get("vol_10", 0))
+            mean_revert = features_dict.get("mean_revert", 0)
+            abs_momentum = max(abs(momentum_5), abs(momentum_20))
+            abs_mean_revert = abs(mean_revert)
+            
+            # Detect market regime
+            is_moving = abs_momentum > MIN_MOMENTUM_5 or abs(momentum_20) > MIN_MOMENTUM_20
+            has_mean_revert_opportunity = abs_mean_revert > MIN_MEAN_REVERT
+            has_volatility = vol_10 > MIN_VOLATILITY
+            
+            # Determine regime and signal
+            signal = "NO_TRADE"
+            regime = "NO_SIGNAL"
             model_prob = edge_result.get("model_prob", 0.5)
             
-            # FILTER: Require feature variance - only trade when there's actual market movement
-            # Evidence: Model outputs 0.33-0.40 when features are flat (no predictive power)
-            # Instead of filtering by model output, require momentum > 1% for trading
-            # This is more principled - we only trade when markets are moving
-            momentum_5 = abs(features_dict.get("momentum_5", 0))
-            momentum_20 = abs(features_dict.get("momentum_20", 0))
-            
-            model_prob_float = float(model_prob)
-            if momentum_5 < 0.01 and momentum_20 < 0.02:
-                # No meaningful price movement - skip trading
-                # Log at debug to avoid spam
-                logger.debug(f"Skipping {token[:20]}... - no feature variance (m5={momentum_5:.4f}, m20={momentum_20:.4f})")
-                edge_result["signal"] = "NO_TRADE"
-            elif model_prob_float >= 0.5 + MIN_SIGNAL_EDGE:
-                # Model says UP
-                edge_result["signal"] = "BUY_YES" if is_yes else "BUY_NO"
-            elif model_prob <= 0.5 - MIN_SIGNAL_EDGE:
-                # Model says DOWN
-                edge_result["signal"] = "BUY_NO" if is_yes else "BUY_YES"
-            else:
-                edge_result["signal"] = "NO_TRADE"
+            if has_volatility and is_moving:
+                # REGIME: Moving market - use directional model
+                regime = "MOVING"
+                model_prob_float = float(model_prob)
+                if model_prob_float >= 0.5 + MIN_SIGNAL_EDGE:
+                    signal = "BUY_YES" if is_yes else "BUY_NO"
+                elif model_prob_float <= 0.5 - MIN_SIGNAL_EDGE:
+                    signal = "BUY_NO" if is_yes else "BUY_YES"
+            elif USE_MEAN_REVERT_IN_FLAT and has_mean_revert_opportunity and has_volatility:
+                # REGIME: Flat market - use mean reversion
+                # If price is BELOW mean (mean_revert < 0), expect UP → BUY_YES
+                # If price is ABOVE mean (mean_revert > 0), expect DOWN → BUY_NO
+                regime = "MEAN_REVERT"
+                mr_edge = abs_mean_revert * MEAN_REVERT_EDGE_MULT * 10000  # Convert to bps
+                combined_edge = mr_edge / 10000.0
                 
-            edge_result["edge_bps"] = round(combined_edge * 10000, 1)
+                if mean_revert < -MIN_MEAN_REVERT:
+                    # Price below mean - expect to revert UP
+                    signal = "BUY_YES" if is_yes else "BUY_NO"
+                    edge_result["edge_bps"] = round(mr_edge, 1)
+                elif mean_revert > MIN_MEAN_REVERT:
+                    # Price above mean - expect to revert DOWN
+                    signal = "BUY_NO" if is_yes else "BUY_YES"
+                    edge_result["edge_bps"] = round(mr_edge, 1)
+            else:
+                # REGIME: No clear signal - skip
+                regime = "NO_SIGNAL"
+                logger.debug(f"Skipping {token[:20]}... - no regime (m5={momentum_5:.4f}, m20={momentum_20:.4f}, mr={mean_revert:.4f})")
+                edge_result["signal"] = "NO_TRADE"
+                edge_result["regime"] = regime
             
-            if 0 < mid < 1:
+            # Apply stricter filters for moving market regime
+            if regime == "MOVING":
+                current_edge_bps = edge_result.get("edge_bps", 0)
+                if not has_volatility:
+                    logger.debug(f"Skipping {token[:20]}... - no volatility (vol={vol_10:.6f})")
+                    signal = "NO_TRADE"
+                elif not is_momentum_sufficient(momentum_5, momentum_20):
+                    logger.debug(f"Skipping {token[:20]}... - no momentum (m5={momentum_5:.4f}, m20={momentum_20:.4f})")
+                    signal = "NO_TRADE"
+                elif abs(current_edge_bps) < MIN_EDGE_BPS_FILTER:
+                    logger.debug(f"Skipping {token[:20]}... - low confidence (edge={current_edge_bps:.0f} bps)")
+                    signal = "NO_TRADE"
+                else:
+                    combined_edge = current_edge_bps / 10000.0
+            
+            # Don't overwrite signal if it was already set to NO_TRADE by filters
+            # Only set edge_bps for valid signals
+            if signal != "NO_TRADE":
+                edge_result["signal"] = signal
+            edge_result["regime"] = regime
+            
+            # Calculate Kelly based on edge
+            edge_bps = edge_result.get("edge_bps", 0)
+            if edge_bps != 0 and 0 < mid < 1:
+                combined_edge = edge_bps / 10000.0
                 new_kelly = abs(combined_edge) / (mid * (1 - mid))
                 edge_result["kelly_size"] = round(max(0, min(new_kelly, MAX_KELLY_FRACTION)), 4)
         

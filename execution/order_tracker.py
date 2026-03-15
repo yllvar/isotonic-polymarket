@@ -205,11 +205,12 @@ class OrderTracker:
         if actual_size <= 0:
             best_price = sorted_prices[0] if sorted_prices else 'none'
             worst_acceptable = worst_price
-            logger.warning(f"[SLIPPAGE] No fill: token={token_id}, side={side}, size={size}, best_price={best_price}, worst_acceptable={worst_acceptable:.4f}, limit={limit_price:.4f}, asks={dict(list(target_book.items())[:3])}")
+            ask_sample = str(dict(list(target_book.items())[:3])) if target_book else "empty"
+            logger.warning(f"[SLIPPAGE] No fill: best={best_price}, worst_acc={worst_acceptable:.4f}, limit={limit_price:.4f}, asks={ask_sample}")
             return limit_price, 0  # No fill possible
             
         fill_price = total_filled_cost / actual_size
-        logger.warning(f"[SLIPPAGE] Filled: token={token_id}, size={actual_size}/{size}, fill_price={fill_price:.4f}, limit={limit_price:.4f}")
+        logger.warning(f"[SLIPPAGE] Filled: {actual_size}/{size} @ {fill_price:.4f} (limit={limit_price:.4f})")
         return fill_price, actual_size
 
     async def add_order(self, token_id, side, price, size, current_time=None, orderbook=None):

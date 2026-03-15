@@ -246,6 +246,11 @@ class IsotonicEdgeStrategy:
         # 6. Trigger execution with per-token cooldown (60s)
         if edge_result and edge_result["signal"] != "NO_TRADE":
             if current_time - self.last_order_time.get(token, 0) >= 60:
+                # Log orderbook state for debugging price mismatch
+                best_bid = max(orderbook.bids.keys()) if orderbook.bids else 0.0
+                best_ask = min(orderbook.asks.keys()) if orderbook.asks else 1.0
+                logger.warning(f"[ORDERBOOK DEBUG] token={token[:20]}, mid={mid:.4f}, best_bid={best_bid:.4f}, best_ask={best_ask:.4f}, asks={dict(list(orderbook.asks.items())[:3])}")
+                
                 # Update cooldown IMMEDIATELY before await to block microsecond re-entry
                 self.last_order_time[token] = current_time
                 logger.info(f"TRADE SIGNAL for {token}: {edge_result}")

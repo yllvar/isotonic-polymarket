@@ -117,6 +117,8 @@ In the Railway dashboard, navigate to the **Variables** tab for your service and
 ### 5.4 Ship It 🚀
 We have already created the `Procfile`, `.railwayignore`, and `railway.json` for you. Once you eventually set up a Git repository and push changes to GitHub, Railway will auto-deploy code changes immediately on `push`. 
 
+The trained model file (`live_model.pkl`) is tracked in git and will be automatically deployed with each Railway deployment. This ensures the production bot always has the latest trained model.
+
 Until Git is set up, you can manually trigger a local workspace deployment up to the cloud at any time:
 ```bash
 railway up

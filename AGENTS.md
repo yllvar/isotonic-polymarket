@@ -250,17 +250,21 @@ async def fetch_multiple_endpoints(urls: List[str]) -> List[Dict]:
 
 ##### Key Configuration Options
 
-| Variable | Default | Description |
+| Variable | Current | Description |
 |----------|---------|-------------|
-| `MAX_KELLY_FRACTION` | 0.02 | Kelly criterion fraction (2% - conservative) |
+| `MAX_KELLY_FRACTION` | 0.005 (0.5%) | Kelly criterion fraction - conservative |
+| `MAX_SPREAD` | 0.20 (20%) | Skip markets with spread > 20% |
+| `MAX_GAP_FROM_MID` | 0.10 (10%) | Skip if gap from mid to edge > 10% |
+| `PAPER_SLIPPAGE_TOLERANCE` | 0.05 (5%) | Max slippage for paper fills |
 | `MAX_COLLATERAL_RATIO` | 0.70 | Max collateral for shorts (70% - aggressive) |
 | `MIN_MARKET_PRICE` | 0.10 | Skip markets below $0.10 |
 | `MIN_SIGNAL_EDGE` | 0.08 | Min edge threshold (8% from 0.5) |
-| `MAX_EDGE_BPS` | 5000 | Max edge in bps (50%) |
+| `MAX_EDGE_BPS` | 6000 | Max edge in bps (60%) |
 | `MAX_POSITION_SHARES` | 50 | Max shares per token |
 | `MIN_POSITION_VALUE` | 2.0 | Min position value before cleanup |
 | `MIN_LIQUIDITY` | 10000 | Min market liquidity ($10k) |
 | `MIN_DAYS_TO_SETTLEMENT` | 7 | Min days until market settles |
+| `VIRTUAL_BALANCE` | $1000 | Paper trading starting balance |
 
 #### Trading-Specific Guidelines
 - All monetary values should use `float` for precision (USDC has 6 decimals)
@@ -336,7 +340,53 @@ def test_kelly_fraction_calculation():
 6. **Sentiment Analysis**: Uses FinBERT (ProsusAI/finbert) with VADER fallback for financial sentiment analysis from crypto news feeds
 7. **Feature Order**: Critical to maintain consistent feature ordering between training (`train_model.py`) and inference (`models/inference.py`)
 
+## Slippage and Liquidity Problem (Root Cause Analysis)
+
+### The Problem
+During production testing, trades were being rejected with "insufficient liquidity" errors. Analysis revealed:
+
+1. **Orderbook Mismatch**: Model used `mid` price but actual orderbook had:
+   - BUY: best_ask far above mid (e.g., 0.297 vs mid 0.172 = 73% gap!)
+   - SELL: best_bid far below mid (e.g., 0.23 vs mid 0.285 = 19% gap)
+
+2. **Trade Success Rates**: BUY: 70%, SELL: 50%, Overall: 64%
+
+3. **Root Cause**: Many Polymarket tokens have extremely illiquid orderbooks with liquidity only at extremes (0.01 or 0.99)
+
+### The Solution (Option E - Liquidity Filtering)
+Implemented two filters in `strategy/isotonic_edge.py`:
+
+```python
+MAX_SPREAD = 0.20  # 20% spread threshold
+MAX_GAP_FROM_MID = 0.10  # 10% gap from mid to edge
+
+# Skip if spread > 20%
+if spread > MAX_SPREAD:
+    skip market
+
+# Skip if gap from mid to best bid/ask > 10%
+if bid_gap > MAX_GAP_FROM_MID or ask_gap > MAX_GAP_FROM_MID:
+    skip market
+```
+
+### Slippage Modeling
+Also implemented realistic slippage calculation in `execution/order_tracker.py`:
+- Walk the orderbook from best price inward
+- Calculate actual fill price based on available liquidity
+- Apply `PAPER_SLIPPAGE_TOLERANCE` (5%) to reject unrealistic fills
+
+### Configuration
+| Parameter | Value | Purpose |
+|-----------|-------|---------|
+| `MAX_SPREAD` | 20% | Skip markets where spread > 20% |
+| `MAX_GAP_FROM_MID` | 10% | Skip if gap from mid to edge > 10% |
+| `PAPER_SLIPPAGE_TOLERANCE` | 5% | Max acceptable slippage |
+
 ## Recent Improvements Made
+- **CRITICAL FIX**: Removed DummyModel entirely - bot fails fast if model is missing or invalid
+- **CRITICAL FIX**: Implemented realistic slippage modeling with full orderbook walk
+- **CRITICAL FIX**: Added liquidity filters (spread > 20%, gap from mid > 10%) to skip illiquid markets
+- **CRITICAL FIX**: Increased virtual balance from $100 to $1000 for better trade execution
 - Fixed signal generation logic to properly handle edge cases at threshold boundaries
 - Improved sentiment queue error handling in strategy execution
 - Enhanced risk management parameters (take profit at 20%, stop loss at -15%)
@@ -364,3 +414,7 @@ def test_kelly_fraction_calculation():
 8. **Model Training Target**: Must align with evaluation - use directional target (future_mid > current_mid), not slippage
 9. **Edge Calculation**: For directional model, edge = |pred - 0.5| (distance from random), not pred - market_price
 10. **Signal Logic**: Use pred >= 0.5 + threshold for BUY_YES, pred <= 0.5 - threshold for BUY_NO
+11. **No DummyModel**: Bot fails fast if model is missing or invalid - no fallback to random model
+12. **Slippage Modeling**: Paper trading now uses realistic orderbook walk to calculate actual fill prices
+13. **Liquidity Filters**: Skip illiquid markets (spread > 20%, gap from mid to best bid/ask > 10%) to avoid rejected trades
+14. **Virtual Balance**: $1000 balance with 0.5% kelly ensures trades execute across all price points ($0.25-$0.95)

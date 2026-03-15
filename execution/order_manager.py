@@ -108,12 +108,19 @@ class OrderManager:
         finally:
             self._is_training = False
         
-    async def place_order(self, token_id, side, price, size, current_time=None, orderbook=None):
+    async def place_order(self, token_id, side, price, size, current_time=None, orderbook=None, model_prob=None, regime=None, exit_reason=None):
         logger.info(f"Placing order: {side} {size} of {token_id} at {price:.4f}")
         
         if not self.client:
             # Paper trading / mock execution via tracker
-            return await self.tracker.add_order(token_id, side, price, size, current_time=current_time, orderbook=orderbook)
+            return await self.tracker.add_order(
+                token_id, side, price, size, 
+                current_time=current_time, 
+                orderbook=orderbook,
+                model_prob=model_prob,
+                regime=regime,
+                exit_reason=exit_reason
+            )
             
         try:
             # We must use asyncio.to_thread because py_clob_client HTTP requests are mostly synchronous 
@@ -223,8 +230,18 @@ class OrderManager:
         if size < 1:
             logger.info(f"Skipping trade: size={size:.2f} < 1 (balance=${available_capital:.2f}, kelly={kelly}, price={price:.4f})")
             return
-            
-        await self.place_order(token_id, side, price, size, current_time=current_time, orderbook=orderbook)
+        
+        # Extract model_prob and regime for tracking
+        model_prob = edge_result.get("model_prob")
+        regime = edge_result.get("regime", "UNKNOWN")
+        
+        await self.place_order(
+            token_id, side, price, size, 
+            current_time=current_time, 
+            orderbook=orderbook,
+            model_prob=model_prob,
+            regime=regime
+        )
         
     async def process_tick(self, token_id, book, current_time=None):
         """Forwards orderbook updates to internal matching engine if initialized."""
@@ -242,7 +259,7 @@ class OrderManager:
             self.tracker.set_token_pair(t1, t2)
 
     def get_position_stats(self, token_id, current_time=None):
-        """Returns {size, avg_cost, pnl_pct, age_seconds} for a token."""
+        """Returns {size, avg_cost, pnl_pct, age_seconds, model_prob, regime} for a token."""
         if not self.tracker:
             return None
             
@@ -252,11 +269,15 @@ class OrderManager:
         avg_cost = self.tracker.avg_cost.get(token_id, 0.0)
         entry_time = self.tracker.entry_timestamps.get(token_id, current_time)
         age = current_time - entry_time
+        model_prob = self.tracker.entry_model_prob.get(token_id)
+        regime = self.tracker.entry_regime.get(token_id)
         
         return {
             "size": size,
             "avg_cost": avg_cost,
-            "age_seconds": age
+            "age_seconds": age,
+            "model_prob": model_prob,
+            "regime": regime
         }
 
     async def close_position(self, token_id, pct=1.0, label="RISK_EXIT", current_time=None):
@@ -268,7 +289,7 @@ class OrderManager:
         exit_size = stats["size"] * pct
         if exit_size < 1: # Too small to bother
             return
-            
+        
         # To close a position, we just SELL it. 
         # We need the current mid price to set a limit order.
         # This assumes the strategy or a cache provides the latest price.
@@ -278,7 +299,7 @@ class OrderManager:
         # We'll use a dummy 'market' price for the limit order (e.g. 0.01 for SELL) 
         # to ensure it crosses the spread and fills.
         logger.warning(f"[{label}] Triggering exit for {pct*100}% of {token_id} ({exit_size:.2f} shares)")
-        await self.place_order(token_id, "SELL", 0.01, exit_size, current_time=current_time)
+        await self.place_order(token_id, "SELL", 0.01, exit_size, current_time=current_time, exit_reason=label)
 
     async def redeem_positions(self, token_id, current_time=None):
         """

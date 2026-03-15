@@ -32,6 +32,8 @@ class OrderTracker:
         self.token_pairs = {} # token_id -> matching_token_id (YES <-> NO)
         self.avg_cost = {} # token_id -> float (weighted average entry)
         self.entry_timestamps = {} # token_id -> float
+        self.entry_model_prob = {} # token_id -> float (model probability at entry)
+        self.entry_regime = {} # token_id -> str (trading regime at entry)
         self.lock = asyncio.Lock()
         
         # Resume state from CSV if it exists (skip in test mode)
@@ -118,14 +120,49 @@ class OrderTracker:
         shares = self.positions.pop(token_id)
         payout = Decimal(str(shares)) * Decimal(str(outcome_price))
         
+        # Get entry info before clearing
+        entry_price = self.avg_cost.pop(token_id, 0.0)
+        entry_time = self.entry_timestamps.pop(token_id, current_time)
+        entry_model_prob = self.entry_model_prob.pop(token_id, None)
+        entry_regime = self.entry_regime.pop(token_id, None)
+        
         if payout > 0:
             self.virtual_balance += payout
             logger.info(f"[BENCH] SETTLEMENT: {token_id} resolved to {outcome_price}. Payout: ${payout:.2f} USDC.")
         else:
             logger.info(f"[BENCH] SETTLEMENT: {token_id} resolved to {outcome_price}. Portfolio position expired worthless.")
-            
+        
         # Log the settlement event
         await self.trade_logger.log_event(token_id, "SETTLEMENT", float(outcome_price), float(shares), 0.0, float(self.virtual_balance), timestamp=current_time)
+        
+        # Log the exit with P&L for model accuracy tracking
+        if entry_price > 0 and shares > 0:
+            # Determine side based on position sign
+            side = "LONG" if shares > 0 else "SHORT"
+            
+            # Calculate P&L at settlement
+            if side == "LONG":
+                pnl = (outcome_price - entry_price) * shares
+                pnl_pct = (outcome_price - entry_price) / entry_price if entry_price > 0 else 0
+            else:  # SHORT
+                pnl = (entry_price - outcome_price) * shares
+                pnl_pct = (entry_price - outcome_price) / entry_price if entry_price > 0 else 0
+            
+            # Log to realized trades
+            await self.trade_logger.log_exit(
+                token_id=token_id,
+                side=side,
+                entry_time=entry_time,
+                entry_price=entry_price,
+                exit_time=current_time,
+                exit_price=outcome_price,
+                size=abs(shares),
+                pnl=pnl,
+                pnl_pct=pnl_pct,
+                exit_reason="SETTLEMENT",
+                model_prob_entry=entry_model_prob,
+                regime=entry_regime
+            )
 
 
     def get_collateral_ratio(self):
@@ -213,7 +250,7 @@ class OrderTracker:
         logger.warning(f"[SLIPPAGE] Filled: {actual_size}/{size} @ {fill_price:.4f} (limit={limit_price:.4f})")
         return fill_price, actual_size
 
-    async def add_order(self, token_id, side, price, size, current_time=None, orderbook=None):
+    async def add_order(self, token_id, side, price, size, current_time=None, orderbook=None, model_prob=None, regime=None, exit_reason=None):
         async with self.lock:
             side = side.upper()
             if current_time is None: current_time = time.time()
@@ -255,7 +292,10 @@ class OrderTracker:
                 "price": float(price),
                 "size": float(size),
                 "timestamp": current_time,
-                "status": "PENDING"
+                "status": "PENDING",
+                "model_prob": model_prob,
+                "regime": regime,
+                "exit_reason": exit_reason
             }
             self.pending_orders[order_id] = order
             
@@ -492,6 +532,9 @@ class OrderTracker:
                         if current_size == 0:
                             self.avg_cost[token_id] = float(fill_price_dec)
                             self.entry_timestamps[token_id] = current_time
+                            # Store model_prob and regime for tracking
+                            self.entry_model_prob[token_id] = order.get("model_prob")
+                            self.entry_regime[token_id] = order.get("regime")
                         else:
                             # Simple weighted average
                             new_total_cost = (Decimal(str(current_size)) * Decimal(str(current_avg))) + (actual_size_dec * fill_price_dec)
@@ -537,8 +580,47 @@ class OrderTracker:
                     
                     # If position is now zero, clear the tracking stats
                     if self.positions.get(token_id, 0.0) <= 0.0001:
+                        # Log the exit with P&L before clearing
+                        entry_price = self.avg_cost.get(token_id, 0.0)
+                        entry_time = self.entry_timestamps.get(token_id, current_time)
+                        entry_model_prob = self.entry_model_prob.get(token_id)
+                        entry_regime = self.entry_regime.get(token_id)
+                        
+                        if entry_price > 0 and entry_time:
+                            # Determine side based on original position
+                            side = "LONG" if self.positions.get(token_id, 0.0) >= 0 else "SHORT"
+                            
+                            # Calculate P&L
+                            if side == "LONG":
+                                pnl = (float(fill_price) - entry_price) * actual_size
+                                pnl_pct = (float(fill_price) - entry_price) / entry_price if entry_price > 0 else 0
+                            else:  # SHORT
+                                pnl = (entry_price - float(fill_price)) * actual_size
+                                pnl_pct = (entry_price - float(fill_price)) / entry_price if entry_price > 0 else 0
+                            
+                            # Get exit reason from order if available
+                            exit_reason = order.get("exit_reason", "UNKNOWN")
+                            
+                            # Log to realized trades
+                            await self.trade_logger.log_exit(
+                                token_id=token_id,
+                                side=side,
+                                entry_time=entry_time,
+                                entry_price=entry_price,
+                                exit_time=current_time,
+                                exit_price=float(fill_price),
+                                size=actual_size,
+                                pnl=pnl,
+                                pnl_pct=pnl_pct,
+                                exit_reason=exit_reason,
+                                model_prob_entry=entry_model_prob,
+                                regime=entry_regime
+                            )
+                        
                         self.avg_cost[token_id] = 0.0
                         self.entry_timestamps.pop(token_id, None)
+                        self.entry_model_prob.pop(token_id, None)
+                        self.entry_regime.pop(token_id, None)
 
                     await self.trade_logger.log_trade(fill_record, float(self.virtual_balance))
                     logger.info(f"[PAPER] {order['status']}: {actual_size:.2f} of {token_id} @ ${fill_price:.4f}. Fee: ${fee_usdc:.4f} USDC. V-Balance: ${float(self.virtual_balance):.2f} Pos: {self.positions.get(token_id, 0.0):.2f}")

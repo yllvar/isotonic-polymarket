@@ -7,6 +7,7 @@ class TradeLogger:
     """Logs simulated trades continuously into a target CSV file"""
     def __init__(self, filename="logs/paper_trades.csv"):
         self.filename = filename
+        self.realized_filename = "logs/realized_trades.csv"
         
         # Ensure directory exists safely
         os.makedirs(os.path.dirname(self.filename), exist_ok=True)
@@ -16,6 +17,12 @@ class TradeLogger:
             with open(self.filename, "w", newline='') as f:
                 writer = csv.writer(f)
                 writer.writerow(["Timestamp", "OrderID", "TokenID", "Side", "FillPrice", "Size", "FeeUSDC", "VirtualBalance"])
+
+        # Initialize realized trades CSV
+        if not os.path.exists(self.realized_filename) or os.stat(self.realized_filename).st_size == 0:
+            with open(self.realized_filename, "w", newline='') as f:
+                writer = csv.writer(f)
+                writer.writerow(["TokenID", "Side", "EntryTime", "EntryPrice", "ExitTime", "ExitPrice", "Size", "PnL", "PnL_Pct", "ExitReason", "ModelProbEntry", "Regime"])
 
     async def log_trade(self, order, virtual_balance):
         """Append a newly filled limit order to the CSV (Async-safe)"""
@@ -46,3 +53,47 @@ class TradeLogger:
         with open(self.filename, "a", newline='') as f:
             writer = csv.writer(f)
             writer.writerow(row)
+
+    async def log_exit(self, token_id, side, entry_time, entry_price, exit_time, exit_price, size, pnl, pnl_pct, exit_reason, model_prob_entry=None, regime=None):
+        """
+        Log a position exit with full P&L details.
+        
+        Args:
+            token_id: Token identifier
+            side: LONG or SHORT
+            entry_time: Unix timestamp of entry
+            entry_price: Price at entry
+            exit_time: Unix timestamp of exit
+            exit_price: Price at exit
+            size: Number of shares
+            pnl: Profit/Loss in USDC
+            pnl_pct: P&L as percentage
+            exit_reason: Reason for exit (TAKE_PROFIT, STOP_LOSS, STALE_EXIT, DUST_CLEANUP, MANUAL)
+            model_prob_entry: Model probability at entry (optional)
+            regime: Trading regime at entry (MOVING, MEAN_REVERT, etc.) (optional)
+        """
+        loop = asyncio.get_event_loop()
+        await loop.run_in_executor(
+            None,
+            self._write_realized_trade,
+            token_id, side, entry_time, entry_price, exit_time, exit_price, size, pnl, pnl_pct, exit_reason, model_prob_entry, regime
+        )
+
+    def _write_realized_trade(self, token_id, side, entry_time, entry_price, exit_time, exit_price, size, pnl, pnl_pct, exit_reason, model_prob_entry, regime):
+        """Write realized trade to CSV."""
+        with open(self.realized_filename, "a", newline='') as f:
+            writer = csv.writer(f)
+            writer.writerow([
+                token_id,
+                side,
+                entry_time,
+                entry_price,
+                exit_time,
+                exit_price,
+                size,
+                pnl,
+                pnl_pct,
+                exit_reason,
+                model_prob_entry if model_prob_entry is not None else "",
+                regime if regime is not None else ""
+            ])

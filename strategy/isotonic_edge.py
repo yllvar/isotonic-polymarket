@@ -126,9 +126,9 @@ class IsotonicEdgeStrategy:
             return
         
         # Option E: Skip markets with extreme spreads OR extreme mid-to-edge gaps
-        # Evidence: spread > 20% OR (mid - best_bid) > 15% OR (best_ask - mid) > 15% leads to rejections
+        # Evidence: spread > 20% OR gap from mid to edge > 10% leads to rejections
         MAX_SPREAD = 0.20  # 20% spread threshold
-        MAX_GAP_FROM_MID = 0.15  # 15% gap from mid to edge
+        MAX_GAP_FROM_MID = 0.10  # 10% gap from mid to edge
         
         if spread > MAX_SPREAD:
             logger.debug(f"Skipping {token}: spread={spread:.2%} > {MAX_SPREAD:.0%} (illiquid)")

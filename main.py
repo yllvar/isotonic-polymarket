@@ -24,17 +24,6 @@ def signal_handler():
     logger.info("Shutdown signal received")
     running = False
 
-class DummyModel(GradientBoostingClassifier):
-    """
-    Mock model for paper trading testing. In production, this would be a loaded
-    CalibratedClassifierCV wrapping a GradientBoostingClassifier.
-    """
-    def predict_proba(self, X):
-        import random
-        # Randomly return a probability to simulate strategy triggering occasionally
-        score = random.uniform(0.45, 0.55)
-        return np.array([[1 - score, score]])
-
 async def main():
     setup_logging()
     
@@ -52,18 +41,21 @@ async def main():
     from core.config import MODEL_PATH
     import joblib
     
-    if MODEL_PATH:
-        try:
-            logger.info(f"Loading model from {MODEL_PATH}...")
-            # Real model loaded from pickle
-            model_instance = joblib.load(MODEL_PATH)
-        except Exception as e:
-            logger.error(f"Failed to load model from {MODEL_PATH}: {e}")
-            logger.warning("Falling back to DummyModel for paper trading due to load error.")
-            model_instance = DummyModel()
-    else:
-        logger.warning("No MODEL_PATH defined. Using DummyModel for paper trading.")
-        model_instance = DummyModel()
+    if not MODEL_PATH:
+        raise RuntimeError("CRITICAL: MODEL_PATH is not configured. Bot cannot start without a trained model.")
+    
+    logger.info(f"Loading model from {MODEL_PATH}...")
+    model_instance = joblib.load(MODEL_PATH)
+    
+    # Validate model works correctly
+    try:
+        import numpy as np
+        test_pred = model_instance.predict_proba(np.array([[0.0] * 11]))
+        if test_pred is None or len(test_pred) != 1 or test_pred.shape[1] != 2:
+            raise RuntimeError("Model validation failed - invalid predict_proba output shape")
+        logger.info(f"Model validation passed. Test prediction: {test_pred}")
+    except Exception as e:
+        raise RuntimeError(f"CRITICAL: Model validation failed: {e}")
         
     strategy = IsotonicEdgeStrategy(model_instance, markets_meta, sentiment_worker.score_queue)
     

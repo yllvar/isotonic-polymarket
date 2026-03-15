@@ -50,9 +50,15 @@ def test_select_dynamic_markets_fallback():
 @patch("main.select_dynamic_markets", return_value=[{"token_id": "tok1", "fee_type": "crypto", "question": "q1"}])
 async def test_main_model_loading(mock_select, mock_harvester, mock_sw, mock_ws, mock_joblib):
     import main
+    import numpy as np
     main.running = False # Break the infinite loop
     mock_ws.return_value.connect = AsyncMock()
     mock_harvester.return_value.run_harvester_loop = AsyncMock()
+    
+    # Mock model returns valid predict_proba output
+    mock_model = MagicMock()
+    mock_model.predict_proba.return_value = np.array([[0.5, 0.5]])
+    mock_joblib.return_value = mock_model
     
     with patch("core.config.MODEL_PATH", "fake_path.pkl"):
         await main.main()
@@ -66,13 +72,33 @@ async def test_main_model_loading(mock_select, mock_harvester, mock_sw, mock_ws,
 @patch("main.SentimentWorker")
 @patch("main.SQLiteHarvester")
 @patch("main.select_dynamic_markets", return_value=[{"token_id": "tok1", "fee_type": "crypto", "question": "q1"}])
-async def test_main_model_fallback(mock_select, mock_harvester, mock_sw, mock_ws):
+async def test_main_fails_without_model_path(mock_select, mock_harvester, mock_sw, mock_ws):
     import main
     main.running = False
     mock_ws.return_value.connect = AsyncMock()
     mock_harvester.return_value.run_harvester_loop = AsyncMock()
     
     with patch("core.config.MODEL_PATH", ""):
-        with patch("main.DummyModel") as mock_dummy:
+        with pytest.raises(RuntimeError, match="MODEL_PATH is not configured"):
             await main.main()
-            mock_dummy.assert_called_once()
+
+@pytest.mark.asyncio
+@patch("joblib.load")
+@patch("main.PolyWebsocketClient")
+@patch("main.SentimentWorker")
+@patch("main.SQLiteHarvester")
+@patch("main.select_dynamic_markets", return_value=[{"token_id": "tok1", "fee_type": "crypto", "question": "q1"}])
+async def test_main_fails_on_invalid_model(mock_select, mock_harvester, mock_sw, mock_ws, mock_joblib):
+    import main
+    main.running = False
+    mock_ws.return_value.connect = AsyncMock()
+    mock_harvester.return_value.run_harvester_loop = AsyncMock()
+    
+    # Simulate model that returns invalid predict_proba output
+    mock_model = MagicMock()
+    mock_model.predict_proba.return_value = None  # Invalid output
+    mock_joblib.return_value = mock_model
+    
+    with patch("core.config.MODEL_PATH", "fake_path.pkl"):
+        with pytest.raises(RuntimeError, match="Model validation failed"):
+            await main.main()

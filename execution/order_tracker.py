@@ -144,12 +144,13 @@ class OrderTracker:
         else:
             self.token_fees[token_id] = {"rate": 0.0, "exp": 0} # No fees
 
-    def calculate_slippage_fill_price(self, orderbook, side, limit_price, size):
+    def calculate_slippage_fill_price(self, token_id, orderbook, side, limit_price, size):
         """
         Calculate actual fill price by walking the orderbook (like real trading).
         This simulates realistic slippage in paper trading.
         
         Args:
+            token_id: Token identifier for logging
             orderbook: OrderBook object with asks/bids
             side: "BUY" or "SELL" 
             limit_price: The limit price for the order
@@ -264,7 +265,7 @@ class OrderTracker:
             slippage_actual_size = None
             if orderbook is not None:
                 slippage_fill_price, slippage_actual_size = self.calculate_slippage_fill_price(
-                    orderbook, side, float(price), float(size)
+                    token_id, orderbook, side, float(price), float(size)
                 )
                 order["slippage_fill_price"] = slippage_fill_price
                 order["slippage_actual_size"] = slippage_actual_size

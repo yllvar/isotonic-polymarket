@@ -221,6 +221,7 @@ class OrderManager:
         
         # If size is too small, skip
         if size < 1:
+            logger.info(f"Skipping trade: size={size:.2f} < 1 (balance=${available_capital:.2f}, kelly={kelly}, price={price:.4f})")
             return
             
         await self.place_order(token_id, side, price, size, current_time=current_time, orderbook=orderbook)

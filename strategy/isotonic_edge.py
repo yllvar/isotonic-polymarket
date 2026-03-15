@@ -125,12 +125,26 @@ class IsotonicEdgeStrategy:
             # Market too close to 0 or 1 - skip
             return
         
-        # Option E: Skip markets with extreme spreads (illiquid)
-        # Evidence: spread > 20% leads to 100% rejection rate
+        # Option E: Skip markets with extreme spreads OR extreme mid-to-edge gaps
+        # Evidence: spread > 20% OR (mid - best_bid) > 15% OR (best_ask - mid) > 15% leads to rejections
         MAX_SPREAD = 0.20  # 20% spread threshold
+        MAX_GAP_FROM_MID = 0.15  # 15% gap from mid to edge
+        
         if spread > MAX_SPREAD:
             logger.debug(f"Skipping {token}: spread={spread:.2%} > {MAX_SPREAD:.0%} (illiquid)")
             return
+        
+        # Check gap from mid to best bid/ask (asymmetric liquidity)
+        best_bid = max(orderbook.bids.keys()) if orderbook.bids else 0
+        best_ask = min(orderbook.asks.keys()) if orderbook.asks else 1
+        
+        if mid > 0:
+            bid_gap = (mid - best_bid) / mid
+            ask_gap = (best_ask - mid) / mid
+            
+            if bid_gap > MAX_GAP_FROM_MID or ask_gap > MAX_GAP_FROM_MID:
+                logger.debug(f"Skipping {token}: bid_gap={bid_gap:.2%}, ask_gap={ask_gap:.2%} > {MAX_GAP_FROM_MID:.0%}")
+                return
         
         # Check we have enough data points before trading (cold start)
         # The feature engine requires 50 spreads, 30 mids, 14 diffs, 50 volumes

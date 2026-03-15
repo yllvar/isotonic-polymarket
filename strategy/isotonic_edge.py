@@ -120,9 +120,16 @@ class IsotonicEdgeStrategy:
             return
         
         # Skip tiny/illiquid markets - avoid trading on markets < MIN_MARKET_PRICE
-        from core.config import MIN_MARKET_PRICE
+        from core.config import MIN_MARKET_PRICE, MIN_LIQUIDITY
         if not (MIN_MARKET_PRICE <= mid <= (1 - MIN_MARKET_PRICE)):
             # Market too close to 0 or 1 - skip
+            return
+        
+        # Option E: Skip markets with extreme spreads (illiquid)
+        # Evidence: spread > 20% leads to 100% rejection rate
+        MAX_SPREAD = 0.20  # 20% spread threshold
+        if spread > MAX_SPREAD:
+            logger.debug(f"Skipping {token}: spread={spread:.2%} > {MAX_SPREAD:.0%} (illiquid)")
             return
         
         # Check we have enough data points before trading (cold start)

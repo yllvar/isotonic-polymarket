@@ -11,4 +11,3 @@ env/
 *.db
 *.csv
 logs/
-live_model.pkl

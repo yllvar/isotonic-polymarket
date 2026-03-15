@@ -22,7 +22,7 @@ class OrderTracker:
         self.pending_orders = {}
         self.filled_orders = []
         self.canceled_orders = []
-        self.virtual_balance = Decimal("100.0")
+        self.virtual_balance = Decimal("1000.0")
         self.locked_balance = Decimal("0.0")
         self.positions = {}
         self.locked_positions = {}

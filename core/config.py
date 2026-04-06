@@ -47,6 +47,10 @@ POLY_API_KEY = os.getenv("POLY_API_KEY", "")
 POLY_API_SECRET = os.getenv("POLY_API_SECRET", "")
 POLY_API_PASSPHRASE = os.getenv("POLY_API_PASSPHRASE", "")
 
+# Infura Polygon RPC for on-chain whale tracking
+INFURA_POLYGON_RPC = os.getenv("INFURA_POLYGON_RPC", "https://polygon-mainnet.infura.io/v3/")
+INFURA_API_KEY = os.getenv("INFURA_API_KEY", "")
+
 def setup_logging():
     logging.basicConfig(
         level=getattr(logging, LOG_LEVEL),

@@ -7,8 +7,10 @@ logger = logging.getLogger(__name__)
 
 # Hybrid approach: Model trained with sentiment (Option A) + live sentiment boost (Option B)
 # This compensates for limited sentiment variance in training data
-# Weight of 10.0 gives enough boost to reach high-conviction threshold
-SENTIMENT_BOOST_WEIGHT = 10.0
+# NOTE: Weight of 10.0 was causing issues - when sentiment is negative (e.g., -0.0856),
+# it would subtract 0.856 from probability, causing negative probabilities!
+# Reduced to 0.5 to provide gentle directional influence without overwhelming the model
+SENTIMENT_BOOST_WEIGHT = 0.5
 
 class PolymarketModel:
     def __init__(self, model):

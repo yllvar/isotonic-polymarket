@@ -120,11 +120,10 @@ class SentimentWorker:
         from core.config import setup_logging
         setup_logging()
         
-        # Import FinBERT here (in worker process)
-        from models.finbert_sentiment import get_finbert_analyzer
-        finbert = get_finbert_analyzer()
-        finbert.load()
-        logger.info("FinBERT sentiment worker started.")
+        # Import VADER here (in worker process)
+        from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
+        analyzer = SentimentIntensityAnalyzer()
+        logger.info("VADER sentiment worker started with improved event matching.")
         
         while not stop_event.is_set():
             try:
@@ -144,28 +143,24 @@ class SentimentWorker:
                         # Find relevant news for this specific question
                         relevant_news = self._search_news_for_event(question, headlines, top_k=3)
                         
-                        # Analyze with FinBERT
-                        sentiment_result = finbert.analyze(relevant_news)
+                        # Analyze with VADER
+                        vs = analyzer.polarity_scores(relevant_news)
                         
-                        # FinBERT returns: positive, negative, neutral, sentiment_score
-                        # sentiment_score: -1 (very negative) to +1 (very positive)
-                        # Scale to feature range (-0.1 to 0.1)
-                        scores[token] = sentiment_result['sentiment_score'] * 0.1
+                        # compound is -1 to 1. Scale to feature range (-0.1 to 0.1)
+                        scores[token] = vs['compound'] * 0.1
                         
                         logger.debug(
-                            f"FinBERT: score={scores[token]:.4f} "
-                            f"(pos={sentiment_result['positive']:.2f}, "
-                            f"neg={sentiment_result['negative']:.2f}, "
-                            f"neu={sentiment_result['neutral']:.2f})"
+                            f"VADER: score={scores[token]:.4f} "
+                            f"(compound={vs['compound']:.2f})"
                         )
                         
                     except Exception as e:
-                        logger.warning(f"FinBERT analysis error for {token[:20]}...: {e}")
+                        logger.warning(f"VADER analysis error for {token[:20]}...: {e}")
                         scores[token] = 0.0
                 
                 # Push scores to main process
                 queue.put(scores)
-                logger.debug(f"Sentiment worker updated {len(scores)} FinBERT scores.")
+                logger.debug(f"Sentiment worker updated {len(scores)} VADER scores.")
                 
             except Exception as e:
                 logger.error(f"Sentiment worker error: {e}")

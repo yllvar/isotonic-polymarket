@@ -4,6 +4,7 @@ import signal
 import time
 import os
 import sys
+import sqlite3
 
 # Ensure imports resolve easily
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
@@ -61,6 +62,13 @@ class SQLiteHarvester:
             # Use discrete timestamp to force identical snapshots across tokens
             current_time = time.time()
             snapshot_count = 0
+            
+            # Handle closed database connection
+            try:
+                self.conn.execute("SELECT 1")
+            except (sqlite3.ProgrammingError, sqlite3.OperationalError, AttributeError):
+                logger.warning("Database connection closed, reconnecting...")
+                self.conn = get_connection()
             
             cursor = self.conn.cursor()
             for token_id, book in self.latest_books.items():

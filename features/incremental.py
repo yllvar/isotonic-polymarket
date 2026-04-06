@@ -51,6 +51,10 @@ class IncrementalFeatures:
         # mean_revert over last 30
         mean_revert = mid - np.mean(list(self.mids))
         
+        # z_score: standardized deviation from mean
+        mid_std = np.std(list(self.mids), ddof=1)
+        z_score = mean_revert / mid_std if mid_std != 0 else 0.0
+        
         # rsi over 14 periods
         diffs_14 = list(self.diffs)
         avg_gain = sum(d for d in diffs_14 if d > 0) / 14.0
@@ -70,5 +74,6 @@ class IncrementalFeatures:
             "vol_10": vol_10,
             "spread_z": spread_z,
             "mean_revert": mean_revert,
+            "z_score": z_score,
             "rsi": rsi
         }

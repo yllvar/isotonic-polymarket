@@ -5,7 +5,8 @@ from datetime import datetime
 
 logger = logging.getLogger(__name__)
 
-DB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data_lake", "polymarket.db")
+_data_lake = os.getenv("DATA_LAKE_PATH", os.path.join(os.path.dirname(os.path.dirname(__file__)), "data_lake"))
+DB_PATH = os.path.join(_data_lake, "polymarket.db")
 
 def get_connection():
     """Returns a connected SQLite session, ensuring directory creation."""

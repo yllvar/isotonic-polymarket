@@ -1,20 +1,30 @@
 import asyncio
 import logging
+import os
 import signal
 import sys
 import time
 from core.config import setup_logging
+
+# Ensure persistent directories exist
+data_lake = os.getenv("DATA_LAKE_PATH", "")
+if data_lake:
+    os.makedirs(os.path.join(data_lake, "logs"), exist_ok=True)
+    print(f"Created persistent data lake directory: {data_lake}/logs")
 import numpy as np
 import requests
 
 from data.websocket_client import PolyWebsocketClient
 from models.sentiment_worker import SentimentWorker
 from strategy.isotonic_edge import IsotonicEdgeStrategy
+from strategy.mean_reversion import MeanReversionStrategy
 from sklearn.ensemble import GradientBoostingClassifier
 from harvester import SQLiteHarvester
 from core.utils import select_dynamic_markets
 
 logger = logging.getLogger(__name__)
+
+USE_SIMPLE_MEAN_REVERSION = os.getenv("USE_SIMPLE_MEAN_REVERSION", "False").lower() in ("true", "1", "yes", "t")
 
 # Track task execution for clean shutdown
 running = True
@@ -33,31 +43,36 @@ async def main():
     market_context_dict = {m["token_id"]: m.get("question", "crypto") for m in markets_meta}
     logger.info(f"Selected tokens to track: {token_id_list}")
     
-    # 2. Start NLP / FinBERT Sentiment Worker
-    sentiment_worker = SentimentWorker(market_context_dict)
-    sentiment_worker.start()
+    # 2. Start NLP / FinBERT Sentiment Worker (only for ML strategy)
+    sentiment_worker = None
+    if not USE_SIMPLE_MEAN_REVERSION:
+        sentiment_worker = SentimentWorker(market_context_dict)
+        sentiment_worker.start()
     
     # 3. Init Model and Strategy
-    from core.config import MODEL_PATH
-    import joblib
-    
-    if not MODEL_PATH:
-        raise RuntimeError("CRITICAL: MODEL_PATH is not configured. Bot cannot start without a trained model.")
-    
-    logger.info(f"Loading model from {MODEL_PATH}...")
-    model_instance = joblib.load(MODEL_PATH)
-    
-    # Validate model works correctly
-    try:
-        import numpy as np
-        test_pred = model_instance.predict_proba(np.array([[0.0] * 11]))
-        if test_pred is None or len(test_pred) != 1 or test_pred.shape[1] != 2:
-            raise RuntimeError("Model validation failed - invalid predict_proba output shape")
-        logger.info(f"Model validation passed. Test prediction: {test_pred}")
-    except Exception as e:
-        raise RuntimeError(f"CRITICAL: Model validation failed: {e}")
+    if USE_SIMPLE_MEAN_REVERSION:
+        logger.info("Using SIMPLE MEAN REVERSION strategy (no ML model)")
+        strategy = MeanReversionStrategy(markets_meta)
+    else:
+        from core.config import MODEL_PATH
+        import joblib
         
-    strategy = IsotonicEdgeStrategy(model_instance, markets_meta, sentiment_worker.score_queue)
+        if not MODEL_PATH:
+            raise RuntimeError("CRITICAL: MODEL_PATH is not configured. Bot cannot start without a trained model.")
+        
+        logger.info(f"Loading model from {MODEL_PATH}...")
+        model_instance = joblib.load(MODEL_PATH)
+        
+        try:
+            import numpy as np
+            test_pred = model_instance.predict_proba(np.array([[0.0] * 12]))  # 12 features
+            if test_pred is None or len(test_pred) != 1 or test_pred.shape[1] != 2:
+                raise RuntimeError("Model validation failed - invalid predict_proba output shape")
+            logger.info(f"Model validation passed. Test prediction: {test_pred}")
+        except Exception as e:
+            raise RuntimeError(f"CRITICAL: Model validation failed: {e}")
+            
+        strategy = IsotonicEdgeStrategy(model_instance, markets_meta, sentiment_worker.score_queue)
     
     # 4. Configure Paper Trading Fees (Walk-Forward Realism)
     for m in markets_meta:
@@ -68,7 +83,8 @@ async def main():
     
     # 6. Initialize Background SQLite Harvester
     logger.info("Initializing Continuous SQLite Data Logger...")
-    harvester = SQLiteHarvester(token_id_list, sentiment_worker.score_queue, snapshot_freq_sec=30)
+    sentiment_queue = sentiment_worker.score_queue if sentiment_worker else None
+    harvester = SQLiteHarvester(token_id_list, sentiment_queue, snapshot_freq_sec=30)
     
     # We monkey-patch the websocket callback to hit BOTH the Strategy and the Harvester
     original_callback = ws_client.callback
@@ -106,9 +122,10 @@ async def main():
                     logger.critical(f"HEALTH ALERT: Redemption loop has stalled! Last check-in {red_age:.0f}s ago.")
                 
                 # Check Sentiment Worker pulse (it updates every 300s)
-                sent_age = now - strategy.loop_heartbeat.get("sentiment", 0)
-                if sent_age > 900: # 15 minutes
-                    logger.critical(f"HEALTH ALERT: Sentiment data is stale! Last update {sent_age:.0f}s ago.")
+                if sentiment_worker:
+                    sent_age = now - strategy.loop_heartbeat.get("sentiment", 0)
+                    if sent_age > 900: # 15 minutes
+                        logger.critical(f"HEALTH ALERT: Sentiment data is stale! Last update {sent_age:.0f}s ago.")
                 
                 # Check Websocket Heartbeat
                 ws_age = now - ws_client.last_heartbeat
@@ -116,7 +133,7 @@ async def main():
                     logger.warning(f"HEALTH WARNING: Websocket idle for {ws_age:.0f}s. Possible connection stall.")
                 
                 # Check Sentiment Worker process
-                if not sentiment_worker.process or not sentiment_worker.process.is_alive():
+                if sentiment_worker and (not sentiment_worker.process or not sentiment_worker.process.is_alive()):
                     logger.critical("HEALTH ALERT: SentimentWorker process has died!")
                 
                 logger.info("--- CORE HEALTH CHECK CLEAN ---")
@@ -125,8 +142,9 @@ async def main():
         ws_client.stop()
         await ws_task
         
-        logger.info("Stopping sentiment NLP worker...")
-        sentiment_worker.stop()
+        if sentiment_worker:
+            logger.info("Stopping sentiment NLP worker...")
+            sentiment_worker.stop()
         
         logger.info("Closing SQLite Data Lake Connection...")
         harvester.close()

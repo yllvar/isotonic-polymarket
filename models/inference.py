@@ -44,10 +44,21 @@ class PolymarketModel:
             features_dict.get("dollar_volume_momentum_5", 0.0)
         ]], dtype=np.float32)
         
+        # Log ALL features being sent to model for debugging
+        logger.warning(
+            f"[INFERENCE] Features: m5={features_dict.get('momentum_5', 0):.6f}, m20={features_dict.get('momentum_20', 0):.6f}, "
+            f"vol={features_dict.get('vol_10', 0):.6f}, spread_z={features_dict.get('spread_z', 0):.6f}, "
+            f"mr={features_dict.get('mean_revert', 0):.6f}, rsi={features_dict.get('rsi', 50):.2f}, "
+            f"sent={sentiment_feature:.4f}, vr={features_dict.get('volume_ratio_5', features_dict.get('volume_ratio_30', 1.0)):.4f}, "
+            f"vm={features_dict.get('volume_momentum_5', 0):.6f}, vv={features_dict.get('volume_volatility_10', 0):.6f}, "
+            f"vi={features_dict.get('volume_imbalance', features_dict.get('volume_imbalance_30', 1.0)):.4f}, "
+            f"dvm={features_dict.get('dollar_volume_momentum_5', 0):.6f}"
+        )
+        
         try:
             raw_model_prob = self.model.predict_proba(feature_vector)[0, 1]
             model_prob = raw_model_prob
-            logger.debug(f"[INFERENCE] Raw model output: {raw_model_prob:.4f}, features: momentum_5={features_dict.get('momentum_5', 0):.4f}, momentum_20={features_dict.get('momentum_20', 0):.4f}, vol_10={features_dict.get('vol_10', 0):.6f}, sentiment={sentiment_feature:.4f}")
+            logger.warning(f"[INFERENCE] Raw model output: {raw_model_prob:.4f}")
         except NotFittedError:
             model_prob = 0.5
             raw_model_prob = 0.5

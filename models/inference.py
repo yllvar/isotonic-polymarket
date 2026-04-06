@@ -25,11 +25,13 @@ class PolymarketModel:
         if features_dict is None:
             return None
           
-        # Feature order MUST match train_model.py with 12 features (including sentiment)
-        # train_model.py: ["momentum_5", "momentum_20", "vol_10", "spread_z", "mean_revert", "rsi", "sentiment", "volume_ratio_30", "volume_momentum_5", "volume_volatility_10", "volume_imbalance_30", "dollar_volume_momentum_5"]
-        # Note: features/incremental.py provides volume_ratio_5 and volume_imbalance (not _30)
-        # Sentiment is now a proper feature (index 6), scaled to match training data range
-        sentiment_feature = sentiment_score if sentiment_score is not None else 0.0
+        # NOTE: The Railway model was trained with 11 features (BEFORE sentiment was added).
+        # We MUST match that exactly to avoid "X has N features but model expects M" errors.
+        # Sentiment feature is excluded for now until model is retrained and uploaded.
+        # 
+        # Training feature order (11 features):
+        # ["momentum_5", "momentum_20", "vol_10", "spread_z", "mean_revert", "rsi", 
+        #  "volume_ratio_30", "volume_momentum_5", "volume_volatility_10", "volume_imbalance_30", "dollar_volume_momentum_5"]
         
         feature_vector = np.array([[
             features_dict["momentum_5"],
@@ -38,7 +40,6 @@ class PolymarketModel:
             features_dict["spread_z"],
             features_dict["mean_revert"],
             features_dict["rsi"],
-            sentiment_feature,  # Feature 7: sentiment (Option A - proper ML integration)
             features_dict.get("volume_ratio_5", features_dict.get("volume_ratio_30", features_dict.get("volume_ratio", 1.0))),
             features_dict.get("volume_momentum_5", 0.0),
             features_dict.get("volume_volatility_10", 0.0),

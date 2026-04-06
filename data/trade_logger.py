@@ -5,12 +5,20 @@ import time
 
 class TradeLogger:
     """Logs simulated trades continuously into a target CSV file"""
-    def __init__(self, filename="logs/paper_trades.csv"):
+    def __init__(self, filename=None):
+        if filename is None:
+            filename = os.getenv("TRADE_LOG_PATH", "logs/paper_trades.csv")
         self.filename = filename
-        self.realized_filename = "logs/realized_trades.csv"
-        
-        # Ensure directory exists safely
-        os.makedirs(os.path.dirname(self.filename), exist_ok=True)
+        data_lake = os.getenv("DATA_LAKE_PATH", "")
+        if data_lake and not os.path.isabs(filename):
+            self.filename = os.path.join(data_lake, filename)
+        else:
+            self.filename = filename
+
+        filename_dir = os.path.dirname(self.filename) or "logs"
+        self.realized_filename = os.path.join(filename_dir, "realized_trades.csv")
+
+        os.makedirs(filename_dir, exist_ok=True)
         
         # Write header if creating a fresh file
         if not os.path.exists(self.filename) or os.stat(self.filename).st_size == 0:

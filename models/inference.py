@@ -5,6 +5,11 @@ from core.config import MAX_KELLY_FRACTION, MIN_SIGNAL_EDGE, MAX_EDGE_BPS
 
 logger = logging.getLogger(__name__)
 
+# Hybrid approach: Model trained with sentiment (Option A) + live sentiment boost (Option B)
+# This compensates for limited sentiment variance in training data
+# Weight of 10.0 gives enough boost to reach high-conviction threshold
+SENTIMENT_BOOST_WEIGHT = 10.0
+
 class PolymarketModel:
     def __init__(self, model):
         self.model = model
@@ -18,9 +23,12 @@ class PolymarketModel:
         if features_dict is None:
             return None
           
-        # Excluding sentiment from model input (weak correlation with targets)
-        # Feature order must match train_model.py: ["momentum_5", "momentum_20", "vol_10", "spread_z", "mean_revert", "rsi", "volume_ratio", "volume_momentum_5", "volume_volatility_10", "volume_imbalance", "dollar_volume_momentum_5"]
+        # Feature order MUST match train_model.py with 12 features (including sentiment)
+        # train_model.py: ["momentum_5", "momentum_20", "vol_10", "spread_z", "mean_revert", "rsi", "sentiment", "volume_ratio_30", "volume_momentum_5", "volume_volatility_10", "volume_imbalance_30", "dollar_volume_momentum_5"]
         # Note: features/incremental.py provides volume_ratio_5 and volume_imbalance (not _30)
+        # Sentiment is now a proper feature (index 6), scaled to match training data range
+        sentiment_feature = sentiment_score if sentiment_score is not None else 0.0
+        
         feature_vector = np.array([[
             features_dict["momentum_5"],
             features_dict["momentum_20"],
@@ -28,6 +36,7 @@ class PolymarketModel:
             features_dict["spread_z"],
             features_dict["mean_revert"],
             features_dict["rsi"],
+            sentiment_feature,  # Feature 7: sentiment (Option A - proper ML integration)
             features_dict.get("volume_ratio_5", features_dict.get("volume_ratio_30", features_dict.get("volume_ratio", 1.0))),
             features_dict.get("volume_momentum_5", 0.0),
             features_dict.get("volume_volatility_10", 0.0),
@@ -36,10 +45,32 @@ class PolymarketModel:
         ]], dtype=np.float32)
         
         try:
-            model_prob = self.model.predict_proba(feature_vector)[0, 1]
+            raw_model_prob = self.model.predict_proba(feature_vector)[0, 1]
+            model_prob = raw_model_prob
+            logger.debug(f"[INFERENCE] Raw model output: {raw_model_prob:.4f}, features: momentum_5={features_dict.get('momentum_5', 0):.4f}, momentum_20={features_dict.get('momentum_20', 0):.4f}, vol_10={features_dict.get('vol_10', 0):.6f}, sentiment={sentiment_feature:.4f}")
         except NotFittedError:
-            # Fallback if testing with dummy model: default to 0.5 (random chance)
             model_prob = 0.5
+            raw_model_prob = 0.5
+        
+        # Hybrid approach: Apply sentiment boost on top of model prediction
+        # This helps because training data has limited sentiment variance (mostly 0.0)
+        if sentiment_score is not None:
+            sentiment_boost = sentiment_score * SENTIMENT_BOOST_WEIGHT
+            model_prob = model_prob + sentiment_boost
+            logger.debug(f"Sentiment boost: score={sentiment_score:.4f}, boost={sentiment_boost:.4f}, adjusted_prob={model_prob:.4f}")
+        
+        # Clamp to valid probability range, but respect MAX_EDGE_BPS safety cap
+        max_edge = (MAX_EDGE_BPS - 100) / 10000.0
+        min_prob = 0.5 - max_edge
+        max_prob = 0.5 + max_edge
+        
+        # Log if clamping is occurring
+        if model_prob < min_prob:
+            logger.warning(f"[INFERENCE] Probability clamped UP from {model_prob:.4f} to min_prob {min_prob:.4f}")
+            model_prob = min_prob
+        elif model_prob > max_prob:
+            logger.warning(f"[INFERENCE] Probability clamped DOWN from {model_prob:.4f} to max_prob {max_prob:.4f}")
+            model_prob = max_prob
         
         # Model predicts probability of direction (UP/DOWN)
         # Edge is distance from random chance (0.5), not from market price

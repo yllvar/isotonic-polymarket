@@ -47,7 +47,7 @@ class PolymarketModel:
         ]], dtype=np.float32)
         
         # Log ALL features being sent to model for debugging
-        logger.warning(
+        logger.debug(
             f"[INFERENCE] Features: m5={features_dict.get('momentum_5', 0):.6f}, m20={features_dict.get('momentum_20', 0):.6f}, "
             f"vol={features_dict.get('vol_10', 0):.6f}, spread_z={features_dict.get('spread_z', 0):.6f}, "
             f"mr={features_dict.get('mean_revert', 0):.6f}, rsi={features_dict.get('rsi', 50):.2f}, "
@@ -60,7 +60,7 @@ class PolymarketModel:
         try:
             raw_model_prob = self.model.predict_proba(feature_vector)[0, 1]
             model_prob = raw_model_prob
-            logger.warning(f"[INFERENCE] Raw model output: {raw_model_prob:.4f}")
+            logger.debug(f"[INFERENCE] Raw model output: {raw_model_prob:.4f}")
         except NotFittedError:
             model_prob = 0.5
             raw_model_prob = 0.5
@@ -81,10 +81,10 @@ class PolymarketModel:
         
         # Log if clamping is occurring
         if model_prob < min_prob:
-            logger.warning(f"[INFERENCE] Probability clamped UP from {model_prob:.4f} to min_prob {min_prob:.4f}")
+            logger.debug(f"[INFERENCE] Probability clamped UP from {model_prob:.4f} to min_prob {min_prob:.4f}")
             model_prob = min_prob
         elif model_prob > max_prob:
-            logger.warning(f"[INFERENCE] Probability clamped DOWN from {model_prob:.4f} to max_prob {max_prob:.4f}")
+            logger.debug(f"[INFERENCE] Probability clamped DOWN from {model_prob:.4f} to max_prob {max_prob:.4f}")
             model_prob = max_prob
         
         # Model predicts probability of direction (UP/DOWN)

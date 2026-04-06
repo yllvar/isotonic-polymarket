@@ -25,12 +25,12 @@ class PolymarketModel:
         if features_dict is None:
             return None
           
-        # NOTE: The Railway model was trained with 11 features (BEFORE sentiment was added).
-        # We MUST match that exactly to avoid "X has N features but model expects M" errors.
-        # Sentiment feature is excluded for now until model is retrained and uploaded.
-        # 
-        # Training feature order (11 features):
-        # ["momentum_5", "momentum_20", "vol_10", "spread_z", "mean_revert", "rsi", 
+        # Railway model expects 12 features including sentiment (sentiment was added to training)
+        # Sentiment feature is at index 6
+        sentiment_feature = sentiment_score if sentiment_score is not None else 0.0
+        
+        # Feature order MUST match train_model.py with 12 features:
+        # ["momentum_5", "momentum_20", "vol_10", "spread_z", "mean_revert", "rsi", "sentiment",
         #  "volume_ratio_30", "volume_momentum_5", "volume_volatility_10", "volume_imbalance_30", "dollar_volume_momentum_5"]
         
         feature_vector = np.array([[
@@ -40,6 +40,7 @@ class PolymarketModel:
             features_dict["spread_z"],
             features_dict["mean_revert"],
             features_dict["rsi"],
+            sentiment_feature,
             features_dict.get("volume_ratio_5", features_dict.get("volume_ratio_30", features_dict.get("volume_ratio", 1.0))),
             features_dict.get("volume_momentum_5", 0.0),
             features_dict.get("volume_volatility_10", 0.0),
@@ -52,6 +53,7 @@ class PolymarketModel:
             f"[INFERENCE] Features: m5={features_dict.get('momentum_5', 0):.6f}, m20={features_dict.get('momentum_20', 0):.6f}, "
             f"vol={features_dict.get('vol_10', 0):.6f}, spread_z={features_dict.get('spread_z', 0):.6f}, "
             f"mr={features_dict.get('mean_revert', 0):.6f}, rsi={features_dict.get('rsi', 50):.2f}, "
+            f"sent={sentiment_feature:.4f}, "
             f"vr={features_dict.get('volume_ratio_5', features_dict.get('volume_ratio_30', 1.0)):.4f}, "
             f"vm={features_dict.get('volume_momentum_5', 0):.6f}, vv={features_dict.get('volume_volatility_10', 0):.6f}, "
             f"vi={features_dict.get('volume_imbalance', features_dict.get('volume_imbalance_30', 1.0)):.4f}, "

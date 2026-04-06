@@ -65,12 +65,14 @@ class PolymarketModel:
             model_prob = 0.5
             raw_model_prob = 0.5
         
-        # Hybrid approach: Apply sentiment boost on top of model prediction
-        # This helps because training data has limited sentiment variance (mostly 0.0)
-        if sentiment_score is not None:
-            sentiment_boost = sentiment_score * SENTIMENT_BOOST_WEIGHT
-            model_prob = model_prob + sentiment_boost
-            logger.debug(f"Sentiment boost: score={sentiment_score:.4f}, boost={sentiment_boost:.4f}, adjusted_prob={model_prob:.4f}")
+        # NOTE: Sentiment boost REMOVED because:
+        # 1. Sentiment is already a model input feature (index 7)
+        # 2. The post-hoc boost was causing negative probabilities when sentiment was negative
+        # 3. The model alone should be sufficient for predictions
+        # Original code (disabled):
+        # if sentiment_score is not None:
+        #     sentiment_boost = sentiment_score * SENTIMENT_BOOST_WEIGHT
+        #     model_prob = model_prob + sentiment_boost
         
         # Clamp to valid probability range, but respect MAX_EDGE_BPS safety cap
         max_edge = (MAX_EDGE_BPS - 100) / 10000.0

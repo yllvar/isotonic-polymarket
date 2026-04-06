@@ -70,49 +70,73 @@ class SentimentWorker:
     
     def _search_news_for_event(self, query: str, headlines: List[str], top_k: int = 3) -> str:
         """
-        Simple keyword-based search to find news relevant to a market question.
+        Keyword-based search with smart filtering for market-specific news.
         
         Args:
-            query: The market question (e.g., "Will BTC hit $100k by 2024?")
+            query: The market question
             headlines: List of news headlines
             top_k: Number of top matching headlines to return
             
         Returns:
             Combined text of top_k matching headlines
         """
-        # Extract key terms from the question
-        # Remove common question words
-        stopwords = {'will', 'the', 'a', 'an', 'is', 'are', 'was', 'were', 'be', 
-                    'been', 'being', 'have', 'has', 'had', 'do', 'does', 'did',
-                    'will', 'would', 'could', 'should', 'may', 'might', 'must',
-                    'shall', 'can', 'need', 'dare', 'ought', 'used', 'to', 'by',
-                    'before', 'after', 'on', 'at', 'in', 'for', 'of', 'with',
-                    'that', 'this', 'these', 'those', 'it', 'its', 'what', 'which',
-                    'who', 'whom', 'whose', 'where', 'when', 'why', 'how'}
+        # Minimal noise words
+        noise = {
+            'the', 'a', 'an', 'is', 'are', 'was', 'were', 'be', 'been',
+            'have', 'has', 'had', 'do', 'does', 'did', 'will', 'would',
+            'could', 'should', 'may', 'might', 'can', 'to', 'of', 'in',
+            'for', 'on', 'at', 'by', 'with', 'that', 'this', 'it', 'its',
+            'as', 'from', 'or', 'and', 'but', 'not', 'no', 'all', 'each',
+            'says', 'said', 'report', 'reports', 'news', 'update', 'latest'
+        }
         
-        # Extract meaningful words
-        words = query.lower().split()
-        keywords = [w.strip('?.,!') for w in words if w.lower() not in stopwords and len(w) > 2]
+        # Extract keywords - handle hyphens and keep short terms
+        words = query.lower().replace('?', ' ').replace('.', ' ').replace(',', ' ').split()
+        keywords = []
+        for w in words:
+            w = w.strip('?!.,;:()[]{}"')
+            # Handle hyphens: "russia-ukraine" -> ["russia", "ukraine"]
+            if '-' in w:
+                keywords.extend([part for part in w.split('-') if len(part) > 2 and part not in noise])
+            elif len(w) > 2 and w not in noise:
+                keywords.append(w)
         
-        # Score each headline by keyword matches
+        if len(keywords) < 2:
+            return "No keywords."
+        
+        # Score headlines
         scored = []
         for headline in headlines:
             headline_lower = headline.lower()
-            score = sum(1 for kw in keywords if kw in headline_lower)
-            if score > 0:
-                scored.append((score, headline))
+            
+            # Find matching keywords
+            matched = [kw for kw in keywords if kw in headline_lower]
+            if len(matched) < 2:
+                continue
+            
+            # Score: number of matches + bonus for rare terms
+            score = len(matched)
+            score += sum(0.1 for kw in matched if len(kw) > 6)
+            
+            # Bonus for phrase match
+            words_in_head = headline_lower.split()
+            for i in range(len(words_in_head) - 1):
+                phrase = words_in_head[i] + ' ' + words_in_head[i+1]
+                if any(kw in phrase for kw in keywords if len(kw) > 4):
+                    score *= 1.5
+                    break
+            
+            scored.append((score, headline))
         
-        # Sort by score descending
         scored.sort(reverse=True, key=lambda x: x[0])
         
-        # Return top k matched headlines
         if scored:
-            top_headlines = [h for _, h in scored[:top_k]]
-            result = " ".join(top_headlines)
-            logger.info(f"BM25 Matched: Q='{query[:50]}...' -> '{result[:80]}...'")
+            top = [h for _, h in scored[:top_k]]
+            result = " ".join(top)
+            logger.info(f"Match: '{query[:40]}...' -> '{result[:60]}...'")
             return result
         
-        return "No relevant news found."
+        return "No match."
     
     def _worker_loop(self, queue, stop_event, market_context):
         """Main worker loop"""

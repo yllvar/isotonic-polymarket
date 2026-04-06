@@ -19,6 +19,9 @@ class OrderTracker:
     def __init__(self, trade_log_path=None, load_state=True):
         if trade_log_path is None:
             trade_log_path = os.getenv("TRADE_LOG_PATH", "logs/paper_trades.csv")
+        data_lake = os.getenv("DATA_LAKE_PATH", "")
+        if data_lake and not os.path.isabs(trade_log_path):
+            trade_log_path = os.path.join(data_lake, trade_log_path)
         self.pending_orders = {}
         self.filled_orders = []
         self.canceled_orders = []
@@ -36,9 +39,13 @@ class OrderTracker:
         self.entry_regime = {} # token_id -> str (trading regime at entry)
         self.lock = asyncio.Lock()
         
-        # Resume state from CSV if it exists (skip in test mode)
-        if load_state:
+        # Resume state from CSV if it exists (skip in test mode or if balance reset is requested)
+        # If PAPER_BALANCE_RESET=true is set, start fresh with $1000 balance
+        should_reset_balance = os.getenv("PAPER_BALANCE_RESET", "").lower() in ("true", "1", "yes", "t")
+        if load_state and not should_reset_balance:
             self._load_state(trade_log_path)
+        elif should_reset_balance:
+            logger.info("[TRACKER] PAPER_BALANCE_RESET=true detected. Starting with fresh $1000 balance, NOT loading from CSV.")
 
     def _load_state(self, path):
         """Loads balance and inventory from the last known state in CSV."""

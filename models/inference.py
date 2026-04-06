@@ -52,7 +52,7 @@ class PolymarketModel:
             f"[INFERENCE] Features: m5={features_dict.get('momentum_5', 0):.6f}, m20={features_dict.get('momentum_20', 0):.6f}, "
             f"vol={features_dict.get('vol_10', 0):.6f}, spread_z={features_dict.get('spread_z', 0):.6f}, "
             f"mr={features_dict.get('mean_revert', 0):.6f}, rsi={features_dict.get('rsi', 50):.2f}, "
-            f"sent={sentiment_feature:.4f}, vr={features_dict.get('volume_ratio_5', features_dict.get('volume_ratio_30', 1.0)):.4f}, "
+            f"vr={features_dict.get('volume_ratio_5', features_dict.get('volume_ratio_30', 1.0)):.4f}, "
             f"vm={features_dict.get('volume_momentum_5', 0):.6f}, vv={features_dict.get('volume_volatility_10', 0):.6f}, "
             f"vi={features_dict.get('volume_imbalance', features_dict.get('volume_imbalance_30', 1.0)):.4f}, "
             f"dvm={features_dict.get('dollar_volume_momentum_5', 0):.6f}"

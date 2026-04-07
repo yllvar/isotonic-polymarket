@@ -4,7 +4,7 @@
         "builder": "NIXPACKS"
     },
     "deploy": {
-        "startCommand": "python whale_main.py",
+        "startCommand": "python research_bot.py",
         "restartPolicyType": "ON_FAILURE",
         "restartPolicyMaxRetries": 10,
         "environment": "cloud"

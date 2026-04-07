@@ -58,7 +58,8 @@ async def get_whale_tokens(limit: int = 20) -> list:
                         whale_tokens.append({
                             'token_id': token_id,
                             'question': m.get('question', '')[:50],
-                            'condition_id': m.get('condition_id')
+                            'condition_id': m.get('condition_id'),
+                            'volume_24h': m.get('volume24hr', 0) or 0
                         })
 
         logger.info(f"Fetched {len(whale_tokens)} whale-active tokens from Polymarket")
@@ -69,6 +70,21 @@ async def get_whale_tokens(limit: int = 20) -> list:
         return []
 
 
+async def get_token_volume(token_id: str) -> float:
+    """Fetch 24h volume for a token from Polymarket API."""
+    try:
+        resp = requests.get(
+            f"https://clob.polymarket.com/markets/{token_id}",
+            timeout=10
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            return float(data.get('volume24hr', 0) or 0)
+    except Exception:
+        pass
+    return 0
+
+
 async def main():
     global running
     running = True
@@ -77,7 +93,7 @@ async def main():
     signal.signal(signal.SIGTERM, lambda s, f: signal_handler())
 
     position_size = float(os.getenv("WHALE_POSITION_SIZE", "0.02"))
-    price_spike_threshold = float(os.getenv("PRICE_SPIKE_THRESHOLD", "1.0"))
+    price_spike_threshold = float(os.getenv("PRICE_SPIKE_THRESHOLD", "0.3"))
     volume_spike_threshold = float(os.getenv("VOLUME_SPIKE_THRESHOLD", "3.0"))
 
     logger.info("=" * 60)
@@ -138,6 +154,7 @@ async def main():
     token_map = {t['token_id']: t for t in whale_tokens}
     price_history = {t['token_id']: [] for t in whale_tokens}
     poll_count = 0
+    last_wallet_check = 0
 
     async def execute_trade(token_id: str, direction: str, price: float, shares: float, reason: str):
         """Execute a trade based on whale signal."""
@@ -223,6 +240,7 @@ async def main():
                                         logger.info(f"   Token: {token_data['question']}")
                                         logger.info(f"   Price: {old_price:.4f} → {price:.4f} ({change_pct:+.2f}%)")
                                         logger.info(f"   Direction: {direction}")
+                                        logger.info(f"   History: {price_history[token_id][-10:]}")
 
                                         if token_id not in positions and price > 0.01:
                                             balance = 10000
@@ -238,6 +256,11 @@ async def main():
                                                     f"PRICE_SPIKE_{change_pct:.1f}%"
                                                 )
 
+                                                # Volume tracking
+                                vol = token_data.get('volume_24h', 0)
+                                if vol > 0:
+                                    volume_detector.add_volume(token_id, vol)
+
                                 # Volume spike detection
                                 is_spike, ratio, vol = volume_detector.is_spike(token_id)
                                 if is_spike:
@@ -245,6 +268,7 @@ async def main():
                                     logger.info(f"📊 VOLUME SPIKE")
                                     logger.info(f"   Token: {token_data['question']}")
                                     logger.info(f"   Volume: {ratio:.1f}x average")
+                                    logger.info(f"   Last 5 prices: {price_history[token_id][-5:]}")
 
                                 # Check exits for existing positions
                                 if token_id in positions:
@@ -254,10 +278,21 @@ async def main():
                         pass
 
                 poll_count += 1
+                
+                # Check whale wallets every 30 seconds (every 3 polls)
+                if poll_count - last_wallet_check >= 3 and tracker.tracked_wallets:
+                    wallet_signals = await tracker.check_whale_wallets()
+                    for sig in wallet_signals:
+                        logger.info("")
+                        logger.info(f"🐋 WHALE WALLET SIGNAL")
+                        logger.info(f"   Wallet: {sig.wallet_address[:20]}...")
+                        logger.info(f"   Reason: {sig.reason}")
+                    last_wallet_check = poll_count
+
                 if poll_count % 6 == 0:
                     open_pos = len(positions)
                     balance = order_manager.tracker.virtual_balance if order_manager.tracker else 0
-                    logger.info(f"Status: Balance=${balance:.2f} | Open={open_pos}")
+                    logger.info(f"Status: Balance=${balance:.2f} | Open={open_pos} | Prices checked={poll_count}")
 
                 await asyncio.sleep(10)
 

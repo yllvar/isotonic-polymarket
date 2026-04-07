@@ -539,16 +539,18 @@ async def main():
     spike_strategy = SpikeStrategy(threshold=0.5)
     
     # Get initial tokens
-    markets = client.get_markets()
-    tokens = []
-    for m in markets.get('data', [])[:20]:
-        tokens_data = m.get('tokens', [])
-        if tokens_data:
-            tokens.append({
-                'token_id': tokens_data[0].get('token_id'),
-                'question': m.get('question', '')[:100],
-                'condition_id': m.get('condition_id')
-            })
+        markets = client.get_markets()
+        tokens = []
+        for m in markets.get('data', [])[:20]:
+            tokens_data = m.get('tokens', [])
+            if tokens_data:
+                token_id = tokens_data[0].get('token_id')
+                if token_id:  # Skip empty token_ids
+                    tokens.append({
+                        'token_id': token_id,
+                        'question': m.get('question', '')[:100],
+                        'condition_id': m.get('condition_id')
+                    })
     
     logger.info(f"Monitoring {len(tokens)} tokens")
     

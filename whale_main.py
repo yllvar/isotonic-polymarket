@@ -279,8 +279,8 @@ async def main():
 
                 poll_count += 1
                 
-                # Check whale wallets every 30 seconds (every 3 polls)
-                if poll_count - last_wallet_check >= 3 and tracker.tracked_wallets:
+                # Check whale wallets every 2 minutes (every 12 polls at 10s interval)
+                if poll_count - last_wallet_check >= 12 and tracker.tracked_wallets:
                     wallet_signals = await tracker.check_whale_wallets()
                     for sig in wallet_signals:
                         logger.info("")

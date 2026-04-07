@@ -127,7 +127,7 @@ class IsotonicEdgeStrategy:
         
         # Option E: Skip markets with extreme spreads OR extreme mid-to-edge gaps
         # Evidence: spread > 20% OR gap from mid to edge > 10% leads to rejections
-        MAX_SPREAD = 0.20  # 20% spread threshold
+        MAX_SPREAD = 0.15  # 15% spread threshold (stricter for high-conviction)
         MAX_GAP_FROM_MID = 0.10  # 10% gap from mid to edge
         
         if spread > MAX_SPREAD:
@@ -208,9 +208,11 @@ class IsotonicEdgeStrategy:
                 regime = "MOVING"
                 model_prob_float = float(model_prob)
                 if model_prob_float >= 0.5 + MIN_SIGNAL_EDGE:
-                    signal = "BUY_YES" if is_yes else "BUY_NO"
+                    # Model predicts UP → BUY_YES (buy YES token regardless of which token we're looking at)
+                    signal = "BUY_YES"
                 elif model_prob_float <= 0.5 - MIN_SIGNAL_EDGE:
-                    signal = "BUY_NO" if is_yes else "BUY_YES"
+                    # Model predicts DOWN → BUY_NO (buy NO token/sell YES token regardless of which token)
+                    signal = "BUY_NO"
             elif USE_MEAN_REVERT_IN_FLAT and has_mean_revert_opportunity and has_volatility:
                 # REGIME: Flat market - use mean reversion
                 # If price is BELOW mean (mean_revert < 0), expect UP → BUY_YES
@@ -219,35 +221,59 @@ class IsotonicEdgeStrategy:
                 mr_edge = abs_mean_revert * MEAN_REVERT_EDGE_MULT * 10000  # Convert to bps
                 combined_edge = mr_edge / 10000.0
                 
-                if mean_revert < -MIN_MEAN_REVERT:
-                    # Price below mean - expect to revert UP
-                    signal = "BUY_YES" if is_yes else "BUY_NO"
+                # Apply MIN_EDGE_BPS_FILTER for high-conviction requirement
+                if mr_edge < MIN_EDGE_BPS_FILTER:
+                    regime = "NO_SIGNAL"
+                    signal = "NO_TRADE"
+                    logger.debug(f"Skipping {token[:20]}... - MR low confidence (edge={mr_edge:.0f} bps < {MIN_EDGE_BPS_FILTER})")
+                elif mean_revert < -MIN_MEAN_REVERT:
+                    # Price below mean - expect to revert UP → BUY_YES
+                    signal = "BUY_YES"
                     edge_result["edge_bps"] = round(mr_edge, 1)
                 elif mean_revert > MIN_MEAN_REVERT:
-                    # Price above mean - expect to revert DOWN
-                    signal = "BUY_NO" if is_yes else "BUY_YES"
+                    # Price above mean - expect to revert DOWN → BUY_NO
+                    signal = "BUY_NO"
                     edge_result["edge_bps"] = round(mr_edge, 1)
+            elif has_volatility:
+                # REGIME: Low volatility but have some movement - use model with sentiment
+                regime = "SENTIMENT"
+                model_prob_float = float(model_prob)
+                if model_prob_float >= 0.5 + MIN_SIGNAL_EDGE:
+                    # Model predicts UP → BUY_YES
+                    signal = "BUY_YES"
+                elif model_prob_float <= 0.5 - MIN_SIGNAL_EDGE:
+                    # Model predicts DOWN → BUY_NO
+                    signal = "BUY_NO"
             else:
-                # REGIME: No clear signal - skip
-                regime = "NO_SIGNAL"
-                logger.debug(f"Skipping {token[:20]}... - no regime (m5={momentum_5:.4f}, m20={momentum_20:.4f}, mr={mean_revert:.4f})")
-                edge_result["signal"] = "NO_TRADE"
+                # REGIME: Flat market - check if strong sentiment can still drive signal
+                regime = "SENTIMENT_ONLY"
+                model_prob_float = float(model_prob)
+                if model_prob_float >= 0.5 + MIN_SIGNAL_EDGE:
+                    signal = "BUY_YES"
+                elif model_prob_float <= 0.5 - MIN_SIGNAL_EDGE:
+                    signal = "BUY_NO"
+                else:
+                    regime = "NO_SIGNAL"
+                    signal = "NO_TRADE"
+                    logger.debug(f"Skipping {token[:20]}... - no regime (m5={momentum_5:.4f}, m20={momentum_20:.4f}, mr={mean_revert:.4f}, vol={vol_10:.6f})")
+                edge_result["signal"] = signal
                 edge_result["regime"] = regime
             
             # Apply stricter filters for moving market regime
-            if regime == "MOVING":
+            if regime in ("MOVING", "SENTIMENT", "SENTIMENT_ONLY"):
                 current_edge_bps = edge_result.get("edge_bps", 0)
-                if not has_volatility:
-                    logger.debug(f"Skipping {token[:20]}... - no volatility (vol={vol_10:.6f})")
-                    signal = "NO_TRADE"
-                elif not is_momentum_sufficient(momentum_5, momentum_20):
-                    logger.debug(f"Skipping {token[:20]}... - no momentum (m5={momentum_5:.4f}, m20={momentum_20:.4f})")
-                    signal = "NO_TRADE"
-                elif abs(current_edge_bps) < MIN_EDGE_BPS_FILTER:
-                    logger.debug(f"Skipping {token[:20]}... - low confidence (edge={current_edge_bps:.0f} bps)")
-                    signal = "NO_TRADE"
-                else:
-                    combined_edge = current_edge_bps / 10000.0
+                if regime == "MOVING":
+                    if not has_volatility:
+                        logger.debug(f"Skipping {token[:20]}... - no volatility (vol={vol_10:.6f})")
+                        signal = "NO_TRADE"
+                    elif not is_momentum_sufficient(momentum_5, momentum_20):
+                        logger.debug(f"Skipping {token[:20]}... - no momentum (m5={momentum_5:.4f}, m20={momentum_20:.4f})")
+                        signal = "NO_TRADE"
+                    elif abs(current_edge_bps) < MIN_EDGE_BPS_FILTER:
+                        logger.debug(f"Skipping {token[:20]}... - low confidence (edge={current_edge_bps:.0f} bps)")
+                        signal = "NO_TRADE"
+                    else:
+                        combined_edge = current_edge_bps / 10000.0
             
             # Don't overwrite signal if it was already set to NO_TRADE by filters
             # Only set edge_bps for valid signals

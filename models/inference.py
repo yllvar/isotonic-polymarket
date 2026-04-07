@@ -25,13 +25,12 @@ class PolymarketModel:
         if features_dict is None:
             return None
           
-        # Railway model expects 12 features including sentiment (sentiment was added to training)
-        # Sentiment feature is at index 6
         sentiment_feature = sentiment_score if sentiment_score is not None else 0.0
         
-        # Feature order MUST match train_model.py with 12 features:
+        # Feature order MUST match train_model.py with 17 features:
         # ["momentum_5", "momentum_20", "vol_10", "spread_z", "mean_revert", "rsi", "sentiment",
-        #  "volume_ratio_30", "volume_momentum_5", "volume_volatility_10", "volume_imbalance_30", "dollar_volume_momentum_5"]
+        #  "volume_ratio_30", "volume_momentum_5", "volume_volatility_10", "volume_imbalance_30", "dollar_volume_momentum_5",
+        #  "z_score", "price_uncertainty", "convergence_rate", "spread_change", "convergence_magnitude"]
         
         feature_vector = np.array([[
             features_dict["momentum_5"],
@@ -45,10 +44,14 @@ class PolymarketModel:
             features_dict.get("volume_momentum_5", 0.0),
             features_dict.get("volume_volatility_10", 0.0),
             features_dict.get("volume_imbalance", features_dict.get("volume_imbalance_30", 1.0)),
-            features_dict.get("dollar_volume_momentum_5", 0.0)
+            features_dict.get("dollar_volume_momentum_5", 0.0),
+            features_dict.get("z_score", 0.0),
+            features_dict.get("price_uncertainty", 0.0),
+            features_dict.get("convergence_rate", 0.0),
+            features_dict.get("spread_change", 0.0),
+            features_dict.get("convergence_magnitude", 0.0)
         ]], dtype=np.float32)
         
-        # Log ALL features being sent to model for debugging
         logger.debug(
             f"[INFERENCE] Features: m5={features_dict.get('momentum_5', 0):.6f}, m20={features_dict.get('momentum_20', 0):.6f}, "
             f"vol={features_dict.get('vol_10', 0):.6f}, spread_z={features_dict.get('spread_z', 0):.6f}, "
@@ -57,7 +60,10 @@ class PolymarketModel:
             f"vr={features_dict.get('volume_ratio_5', features_dict.get('volume_ratio_30', 1.0)):.4f}, "
             f"vm={features_dict.get('volume_momentum_5', 0):.6f}, vv={features_dict.get('volume_volatility_10', 0):.6f}, "
             f"vi={features_dict.get('volume_imbalance', features_dict.get('volume_imbalance_30', 1.0)):.4f}, "
-            f"dvm={features_dict.get('dollar_volume_momentum_5', 0):.6f}"
+            f"dvm={features_dict.get('dollar_volume_momentum_5', 0):.6f}, "
+            f"zs={features_dict.get('z_score', 0):.4f}, pu={features_dict.get('price_uncertainty', 0):.4f}, "
+            f"cr={features_dict.get('convergence_rate', 0):.6f}, sc={features_dict.get('spread_change', 0):.6f}, "
+            f"cm={features_dict.get('convergence_magnitude', 0):.6f}"
         )
         
         try:

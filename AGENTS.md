@@ -252,19 +252,22 @@ async def fetch_multiple_endpoints(urls: List[str]) -> List[Dict]:
 
 | Variable | Current | Description |
 |----------|---------|-------------|
-| `MAX_KELLY_FRACTION` | 0.005 (0.5%) | Kelly criterion fraction - conservative |
+| `MAX_KELLY_FRACTION` | 0.02 (2%) | Kelly criterion fraction - high conviction |
 | `MAX_SPREAD` | 0.20 (20%) | Skip markets with spread > 20% |
 | `MAX_GAP_FROM_MID` | 0.10 (10%) | Skip if gap from mid to edge > 10% |
 | `PAPER_SLIPPAGE_TOLERANCE` | 0.05 (5%) | Max slippage for paper fills |
 | `MAX_COLLATERAL_RATIO` | 0.70 | Max collateral for shorts (70% - aggressive) |
 | `MIN_MARKET_PRICE` | 0.10 | Skip markets below $0.10 |
-| `MIN_SIGNAL_EDGE` | 0.08 | Min edge threshold (8% from 0.5) |
-| `MAX_EDGE_BPS` | 6000 | Max edge in bps (60%) |
+| `MIN_SIGNAL_EDGE` | 0.30 | Min edge threshold (30% = 80% confidence required) |
+| `MIN_EDGE_BPS_FILTER` | 2000 | Min edge in bps for high-conviction signals |
+| `MAX_EDGE_BPS` | 3500 | Max edge in bps (35%) - safety cap |
 | `MAX_POSITION_SHARES` | 50 | Max shares per token |
 | `MIN_POSITION_VALUE` | 2.0 | Min position value before cleanup |
-| `MIN_LIQUIDITY` | 10000 | Min market liquidity ($10k) |
+| `MIN_LIQUIDITY` | 50000 | Min market liquidity ($50k) |
 | `MIN_DAYS_TO_SETTLEMENT` | 7 | Min days until market settles |
 | `VIRTUAL_BALANCE` | $1000 | Paper trading starting balance |
+| `USE_MEAN_REVERT_IN_FLAT` | False | Enable mean reversion in flat markets |
+| `SENTIMENT_BOOST_WEIGHT` | 10.0 | Weight for sentiment post-processing boost |
 
 #### Trading-Specific Guidelines
 - All monetary values should use `float` for precision (USDC has 6 decimals)
@@ -405,7 +408,7 @@ Also implemented realistic slippage calculation in `execution/order_tracker.py`:
 
 ## Key Implementation Insights (From Analysis)
 1. **Signal Logic**: In `models/inference.py`, ensure edge comparisons use `>=` and `<=` for signal generation to avoid missing borderline cases
-2. **Parameter Tuning**: The `MIN_SIGNAL_EDGE` parameter in `core.config` significantly affects trade frequency and quality - optimized to 0.08
+2. **Parameter Tuning**: The `MIN_SIGNAL_EDGE` parameter in `core.config` significantly affects trade frequency and quality - optimized to 0.30 for high-conviction trading
 3. **Risk Management**: The `risk_guard_loop` in `strategy/isotonic_edge.py` provides essential protections including take profit, stop loss, and stale signal detection
 4. **Execution Quality**: Trades have a 60-second cooldown per token to prevent excessive trading (`last_order_time` mechanism)
 5. **Model Hot-reloading**: The strategy supports automatic model retraining via callback from `OrderManager`
@@ -417,4 +420,7 @@ Also implemented realistic slippage calculation in `execution/order_tracker.py`:
 11. **No DummyModel**: Bot fails fast if model is missing or invalid - no fallback to random model
 12. **Slippage Modeling**: Paper trading now uses realistic orderbook walk to calculate actual fill prices
 13. **Liquidity Filters**: Skip illiquid markets (spread > 20%, gap from mid to best bid/ask > 10%) to avoid rejected trades
-14. **Virtual Balance**: $1000 balance with 0.5% kelly ensures trades execute across all price points ($0.25-$0.95)
+14. **Virtual Balance**: $1000 balance with 2% kelly ensures trades execute across all price points ($0.25-$0.95)
+15. **Sentiment Integration**: Hybrid approach - sentiment as model feature (Option A) + boost weight (Option B) to compensate for limited variance in training data
+16. **SENTIMENT_ONLY Regime**: New regime allows signals in flat markets when sentiment boost pushes probability beyond 80%/20% threshold
+17. **Signal Independence**: Signal (BUY_YES/BUY_NO) is independent of token type (YES/NO) - it's based on model prediction of YES winning or losing

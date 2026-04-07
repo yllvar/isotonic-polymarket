@@ -34,21 +34,26 @@ The trading signal system uses a gradient boosting model with isotonic calibrati
 
 ### Step 1: Feature Engineering (features/incremental.py)
 
-The system computes 11 technical features incrementally:
+The system computes 12 features incrementally (11 technical + 1 sentiment):
 
-| Feature | Lookback | Description |
-|---------|----------|-------------|
-| `momentum_5` | 5 | 5-period price change: `(mid / mid[-6]) - 1` |
-| `momentum_20` | 20 | 20-period price change |
-| `vol_10` | 10 | Standard deviation of mid prices |
-| `spread_z` | 50 | Z-score of current spread vs 50-period mean |
-| `mean_revert` | 30 | Deviation from 30-period mean: `mid - mean(mids)` |
-| `rsi` | 14 | Relative Strength Index (14-period) |
-| `volume_ratio_5` | 5 | Average USD/shares ratio |
-| `volume_momentum_5` | 5 | Change in volume |
-| `volume_volatility_10` | 10 | Volume standard deviation |
-| `volume_imbalance` | 30 | Volume imbalance ratio |
-| `dollar_volume_momentum_5` | 5 | Dollar volume change |
+| Feature | Index | Lookback | Description |
+|---------|-------|----------|-------------|
+| `momentum_5` | 0 | 5 | 5-period price change: `(mid / mid[-6]) - 1` |
+| `momentum_20` | 1 | 20 | 20-period price change |
+| `vol_10` | 2 | 10 | Standard deviation of mid prices |
+| `spread_z` | 3 | 50 | Z-score of current spread vs 50-period mean |
+| `mean_revert` | 4 | 30 | Deviation from 30-period mean: `mid - mean(mids)` |
+| `rsi` | 5 | 14 | Relative Strength Index (14-period) |
+| `sentiment` | 6 | - | VADER sentiment score from crypto news (scaled -0.1 to +0.1) |
+| `volume_ratio_5` | 7 | 5 | Average USD/shares ratio |
+| `volume_momentum_5` | 8 | 5 | Change in volume |
+| `volume_volatility_10` | 9 | 10 | Volume standard deviation |
+| `volume_imbalance` | 10 | 30 | Volume imbalance ratio |
+| `dollar_volume_momentum_5` | 11 | 5 | Dollar volume change |
+
+**Note:** Sentiment (feature index 6) is now included in the model training and inference. It uses a hybrid approach where:
+- Sentiment is a proper feature in the trained model (Option A)
+- Live sentiment scores receive a boost weight of 10.0 to compensate for limited variance in training data (Option B)
 
 **Cold Start Requirement:** At least 50 ticks needed before features are ready.
 
@@ -56,7 +61,7 @@ The system computes 11 technical features incrementally:
 
 ### Step 2: Model Inference (models/inference.py)
 
-The GBM model takes the 11 features and outputs:
+The GBM model takes the 12 features and outputs:
 
 ```
 model_prob = model.predict_proba(features)[0, 1]
@@ -66,21 +71,46 @@ model_prob = model.predict_proba(features)[0, 1]
 - **edge**: Distance from random chance: `|model_prob - 0.5|`
 - **edge_bps**: Edge in basis points: `edge * 10000`
 
+#### Hybrid Sentiment Approach
+
+The model uses a **hybrid approach** for sentiment integration:
+
+1. **Option A (Model Feature)**: Sentiment is trained as the 7th feature in the model
+2. **Option B (Post-Processing Boost)**: Live sentiment scores receive a boost:
+
+```python
+SENTIMENT_BOOST_WEIGHT = 10.0
+
+if sentiment_score is not None:
+    sentiment_boost = sentiment_score * SENTIMENT_BOOST_WEIGHT
+    model_prob = model_prob + sentiment_boost
+```
+
+This hybrid approach compensates for limited sentiment variance in historical training data (most values are 0.0).
+
+#### Probability Clamping
+
+Model probability is clamped to stay within MAX_EDGE_BPS limits:
+- MAX_EDGE_BPS = 3500 → probability range: 0.16 to 0.84
+
 ---
 
-### Step 3: Signal Logic (strategy/isotonic_edge.py:164-178)
+### Step 3: Signal Logic (strategy/isotonic_edge.py)
 
 The signal is determined by comparing `model_prob` to 0.5 ± `MIN_SIGNAL_EDGE`:
 
 ```python
-MIN_SIGNAL_EDGE = 0.08  # 8% threshold
+MIN_SIGNAL_EDGE = 0.30  # 30% threshold (requires 80%+ confidence)
 
-if model_prob >= 0.5 + MIN_SIGNAL_EDGE:  # >= 0.58
-    signal = "BUY_YES"  # Model says UP
-elif model_prob <= 0.5 - MIN_SIGNAL_EDGE:  # <= 0.42
-    signal = "BUY_NO"   # Model says DOWN
+if model_prob >= 0.5 + MIN_SIGNAL_EDGE:  # >= 0.80
+    signal = "BUY_YES"  # Model says YES will win
+elif model_prob <= 0.5 - MIN_SIGNAL_EDGE:  # <= 0.20
+    signal = "BUY_NO"   # Model says NO will win (or YES will lose)
 else:
-    signal = "NO_TRADE"  # 0.42 < model_prob < 0.58
+    signal = "NO_TRADE"  # 0.20 < model_prob < 0.80
+```
+
+**Key Insight:** The signal is independent of whether we're evaluating a YES or NO token. The model predicts whether YES will win (UP) or lose (DOWN), and we translate that directly to BUY_YES or BUY_NO.
 ```
 
 #### Signal Direction Mapping
@@ -375,6 +405,19 @@ else:
 - Requires: momentum_5 > 2% OR momentum_20 > 3%
 - Requires: edge > 1500 bps (high confidence)
 
+### Sentiment Regime (Low Volatility)
+
+- Uses model with sentiment boost when there is some volatility
+- Requires: has_volatility (vol_10 > 0.005)
+- Applies SENTIMENT_BOOST_WEIGHT to model probability
+
+### Sentiment-Only Regime (Flat Markets)
+
+- Uses model with sentiment boost even in flat markets (no momentum, no volatility)
+- This is the primary regime for generating high-conviction signals
+- Requires: sentiment boost pushes model_prob >= 0.80 or <= 0.20
+- Uses SENTIMENT_BOOST_WEIGHT = 10.0 to compensate for training data limitations
+
 ### Mean Reversion Regime (Flat Markets)
 
 - Uses mean reversion signal when:
@@ -389,11 +432,14 @@ else:
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
+| `MIN_SIGNAL_EDGE` | 0.30 | Min edge threshold (30% = 80% confidence required) |
+| `MIN_EDGE_BPS_FILTER` | 2000 | Min edge in bps for high-conviction signals |
+| `SENTIMENT_BOOST_WEIGHT` | 10.0 | Weight for sentiment post-processing boost |
+| `USE_MEAN_REVERT_IN_FLAT` | False | Enable mean reversion in flat markets |
 | `MIN_MEAN_REVERT` | 0.02 | Min 2% away from mean |
 | `MEAN_REVERT_EDGE_MULT` | 0.3 | Edge multiplier for mean reversion |
-| `USE_MEAN_REVERT_IN_FLAT` | True | Enable mean reversion in flat markets |
 
 ---
 
 *Generated: 2026-03-14*
-*Last Updated: 2026-03-14*
+*Last Updated: 2026-03-15*

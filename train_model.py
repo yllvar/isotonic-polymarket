@@ -23,6 +23,16 @@ def engineer_features(mids, spreads, sentiments, volumes_usdc=None, volumes_shar
     df["mean_revert"] = df["mid"] - df["mid"].rolling(30).mean()
     df["rsi"] = compute_rsi(df["mid"], period=14)
     
+    df["z_score"] = df["mean_revert"] / df["mid"].rolling(30).std()
+    
+    df["price_uncertainty"] = abs(df["mid"] - 0.5)
+    
+    df["convergence_rate"] = df["mid"].diff().rolling(5).mean()
+    
+    df["spread_change"] = df["spread"].diff()
+    
+    df["convergence_magnitude"] = abs(df["convergence_rate"])
+    
     # Add volume-based features if volume data is provided
     if volumes_usdc is not None and volumes_shares is not None:
         df["volume_usdc"] = volumes_usdc
@@ -194,15 +204,16 @@ def train_and_save():
     target_series = pd.Series(targets)
     labels = (target_series.iloc[df.index] > df["mid"]).astype(int)
     
-    # The order of features MUST MATCH incremental.py precisely
-    # incremental.py produces: ["momentum_5", "momentum_20", "vol_10", "spread_z", "mean_revert", "rsi", "sentiment", "volume_ratio_5", "volume_momentum_5", "volume_volatility_10", "volume_imbalance", "dollar_volume_momentum_5"]
-    # Note: volume_ratio_5 in incremental is actually 30-period avg, volume_volatility_10 is 10-period std, volume_imbalance is 30-period ratio
-    # Excluding sentiment (feature index 6) due to weak correlation with targets
-    feature_cols = ["momentum_5", "momentum_20", "vol_10", "spread_z", "mean_revert", "rsi", "volume_ratio_30", "volume_momentum_5", "volume_volatility_10", "volume_imbalance_30", "dollar_volume_momentum_5"]
+    # The order of features MUST MATCH inference.py precisely
+    # Features include: momentum, volatility, spread, mean_reversion, rsi, sentiment, volume features, and event-driven features
+    # Event-driven features: z_score, price_uncertainty, convergence_rate, spread_change, convergence_magnitude
+    feature_cols = ["momentum_5", "momentum_20", "vol_10", "spread_z", "mean_revert", "rsi", "sentiment", 
+                    "volume_ratio_30", "volume_momentum_5", "volume_volatility_10", "volume_imbalance_30", "dollar_volume_momentum_5",
+                    "z_score", "price_uncertainty", "convergence_rate", "spread_change", "convergence_magnitude"]
     X = df[feature_cols].values
     y = labels.values
     
-    print(f"Training Calibrated GBM Model on {len(X)} records with {len(feature_cols)} features (excluding sentiment)...")
+    print(f"Training Calibrated GBM Model on {len(X)} records with {len(feature_cols)} features (including sentiment)...")
     
     # --- MODEL EVALUATION METRICS (Time Series Cross Validation) ---
     print("\n--- Model Evaluation (TimeSeriesSplit = 3) ---")
@@ -262,7 +273,7 @@ def train_and_save():
         est.estimator.feature_importances_ for est in calibrated.calibrated_classifiers_
     ], axis=0)
 
-    features = ["momentum_5", "momentum_20", "vol_10", "spread_z", "mean_revert", "rsi", "volume_ratio_30", "volume_momentum_5", "volume_volatility_10", "volume_imbalance_30", "dollar_volume_momentum_5"]
+    features = ["momentum_5", "momentum_20", "vol_10", "spread_z", "mean_revert", "rsi", "sentiment", "volume_ratio_30", "volume_momentum_5", "volume_volatility_10", "volume_imbalance_30", "dollar_volume_momentum_5"]
     
     plt.figure(figsize=(10, 6))
     plt.barh(features, importances, color='teal')

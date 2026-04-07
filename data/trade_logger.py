@@ -16,6 +16,12 @@ class TradeLogger:
             self.filename = filename
 
         filename_dir = os.path.dirname(self.filename) or "logs"
+        
+        # Handle read-only filesystem (Railway)
+        if filename_dir.startswith("/app") and not os.path.exists("/app"):
+            filename_dir = "/tmp/logs"
+            self.filename = os.path.join(filename_dir, os.path.basename(self.filename))
+        
         self.realized_filename = os.path.join(filename_dir, "realized_trades.csv")
 
         os.makedirs(filename_dir, exist_ok=True)

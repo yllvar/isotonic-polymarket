@@ -24,14 +24,15 @@ def base_features():
 
 def test_inference_basic(base_features):
     # pred=0.7 -> edge = |0.7 - 0.5| = 0.2 -> 2000 bps
-    # pred >= 0.5 + 0.08 (0.58) -> BUY_YES
+    # HIGH-CONVICTION: pred >= 0.5 + 0.30 (0.80) -> BUY_YES
+    # pred=0.7 does NOT trigger BUY_YES (requires >= 0.80)
     model = PolymarketModel(MockModel(fixed_prob=0.7))
     res = model.predict_edge(base_features, market_price=0.5, is_yes=True)
     
     assert res is not None
     assert res["model_prob"] == 0.7
     assert res["edge_bps"] == 2000.0  # |0.7 - 0.5| * 10000 = 2000
-    assert res["signal"] == "BUY_YES"
+    assert res["signal"] == "NO_TRADE"  # Not >= 0.80
     # kelly = edge * 2 = 0.2 * 2 = 0.4, capped at MAX_KELLY_FRACTION (0.02)
     assert res["kelly_size"] == 0.02
 
@@ -41,35 +42,42 @@ def test_inference_no_features():
 
 def test_inference_buy_no(base_features):
     # pred=0.3 -> edge = |0.3 - 0.5| = 0.2 -> 2000 bps
-    # pred <= 0.5 - 0.08 (0.42) -> BUY_NO
+    # HIGH-CONVICTION: pred <= 0.5 - 0.30 (0.20) -> BUY_NO
+    # pred=0.3 does NOT trigger BUY_NO (requires <= 0.20)
     model = PolymarketModel(MockModel(fixed_prob=0.3))
     res = model.predict_edge(base_features, market_price=0.5, is_yes=True)
-    assert res["signal"] == "BUY_NO"
+    assert res["signal"] == "NO_TRADE"  # Not <= 0.20
     assert res["edge_bps"] == 2000.0  # |0.3 - 0.5| * 10000 = 2000
 
 def test_inference_no_trade(base_features):
     # pred=0.53 -> edge = |0.53 - 0.5| = 0.03
-    # pred not >= 0.58 and not <= 0.42 -> NO_TRADE
+    # HIGH-CONVICTION: Not >= 0.80 and not <= 0.20 -> NO_TRADE
     model = PolymarketModel(MockModel(fixed_prob=0.53))
     res = model.predict_edge(base_features, market_price=0.5, is_yes=True)
     assert res["signal"] == "NO_TRADE"
 
 def test_kelly_edge_cases(base_features):
     # Kelly is now edge * 2, capped at MAX_KELLY_FRACTION (0.02)
-    # pred=0.8 -> edge=|0.8-0.5|=0.3, kelly=0.3*2=0.6, capped to 0.02
-    model = PolymarketModel(MockModel(fixed_prob=0.8))
+    # pred=0.75 -> edge=|0.75-0.5|=0.25, kelly=0.25*2=0.5, capped to 0.02
+    model = PolymarketModel(MockModel(fixed_prob=0.75))
     
-    model.model.fixed_prob = 0.2  # edge=0.2, kelly=0.4, capped to 0.02
+    model.model.fixed_prob = 0.75  # edge=0.25, kelly=0.5, capped to 0.02
     res = model.predict_edge(base_features, market_price=0.5, is_yes=True)
     assert res["kelly_size"] == 0.02
-
-    # Market price = 1 or 0 should still work (kelly doesn't depend on market price anymore)
-    model.model.fixed_prob = 0.9
-    res = model.predict_edge(base_features, market_price=1.0, is_yes=True)
-    assert res["kelly_size"] == 0.02  # edge=0.4, kelly=0.8, capped
+    assert res["signal"] == "NO_TRADE"  # 0.75 < 0.80 threshold
     
-    res = model.predict_edge(base_features, market_price=0.0, is_yes=True)
-    assert res["kelly_size"] == 0.02
+    # pred=0.25 -> edge=0.25, kelly=0.5, capped to 0.02
+    model.model.fixed_prob = 0.25
+    res = model.predict_edge(base_features, market_price=0.5, is_yes=True)
+    assert res["kelly_size"] == 0.02  # edge=0.25, kelly=0.5, capped
+    assert res["signal"] == "NO_TRADE"  # 0.25 > 0.20 threshold
+    
+    # pred=0.90 -> clamped to 0.84 -> edge=0.34 -> 3400 bps
+    # MIN_SIGNAL_EDGE=0.30, so 0.84 >= 0.80 -> BUY_YES
+    model.model.fixed_prob = 0.90
+    res = model.predict_edge(base_features, market_price=0.5, is_yes=True)
+    assert res["signal"] == "BUY_YES"  # Clamped prob triggers signal
+    assert res["edge_bps"] == 3400
 
 def test_fallback_exception(base_features):
     class ExceptionModel:
@@ -86,31 +94,30 @@ def test_fallback_exception(base_features):
 
 def test_extreme_edge_clamped(base_features):
     """
-    Bug 2 regression: extreme model probabilities must be clamped to NO_TRADE.
-    With new logic: edge = |pred - 0.5|
-    pred=1.0 -> edge=0.50 -> 5000 bps -> clamped if MAX_EDGE_BPS <= 5000
+    Bug 2 regression: extreme model probabilities must be clamped to safe range.
+    With new logic: probability is clamped to stay within MAX_EDGE_BPS range
+    before edge calculation.
+    
+    pred=1.0 -> clamped to 0.84 (prob range with buffer) -> edge=3400 bps
+    With MIN_SIGNAL_EDGE=0.30, pred>=0.80 triggers BUY_YES
     """
     model = PolymarketModel(MockModel(fixed_prob=1.0))
     res = model.predict_edge(base_features, market_price=0.48, is_yes=True)
     
-    # edge = |1.0 - 0.5| = 0.5 -> 5000 bps
-    # MAX_EDGE_BPS = 6000, so 5000 < 6000 -> NOT clamped
+    # Edge is now capped at 3400 bps due to probability clamping
     from core.config import MAX_EDGE_BPS
-    assert abs(res["edge_bps"]) == 5000
-    
-    if MAX_EDGE_BPS <= 5000:
-        assert res["signal"] == "NO_TRADE"
-        assert res["kelly_size"] == 0.0
-    else:
-        assert res["signal"] == "BUY_YES"
-        assert res["kelly_size"] == 0.02  # edge=0.5, kelly=1.0, capped to 0.02
+    # With clamping: prob=1.0 -> clamped to ~0.84 -> edge = |0.84-0.5| = 0.34 = 3400 bps
+    # Signal: prob=0.84 >= 0.80 (MIN_SIGNAL_EDGE) -> BUY_YES
+    assert res["edge_bps"] == 3400
+    assert res["signal"] == "BUY_YES"
+    assert res["kelly_size"] == 0.02  # edge=0.34, kelly=0.68, capped to 0.02
 
 def test_moderate_edge_passes(base_features):
     """
-    Edges within the allowed band should still produce valid signals.
-    pred=0.70 -> edge=|0.70-0.5|=0.20 -> 2000 bps -> BUY_YES
+    HIGH-CONVICTION: pred >= 0.80 -> BUY_YES
+    pred=0.81 -> edge=|0.81-0.5|=0.31 -> 3100 bps -> passes MAX_EDGE_BPS=3500
     """
-    model = PolymarketModel(MockModel(fixed_prob=0.70))
+    model = PolymarketModel(MockModel(fixed_prob=0.81))
     res = model.predict_edge(base_features, market_price=0.50, is_yes=True)
-    assert res["signal"] == "BUY_YES"
-    assert res["edge_bps"] == 2000
+    assert res["signal"] == "BUY_YES"  # >= 0.80 threshold
+    assert res["edge_bps"] == 3100

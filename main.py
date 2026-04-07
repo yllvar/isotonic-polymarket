@@ -18,6 +18,8 @@ from data.websocket_client import PolyWebsocketClient
 from models.sentiment_worker import SentimentWorker
 from strategy.isotonic_edge import IsotonicEdgeStrategy
 from strategy.mean_reversion import MeanReversionStrategy
+from strategy.event_driven_strategy import EventDrivenStrategy
+from strategy.whale_strategy import WhaleStrategy
 from sklearn.ensemble import GradientBoostingClassifier
 from harvester import SQLiteHarvester
 from core.utils import select_dynamic_markets
@@ -25,6 +27,8 @@ from core.utils import select_dynamic_markets
 logger = logging.getLogger(__name__)
 
 USE_SIMPLE_MEAN_REVERSION = os.getenv("USE_SIMPLE_MEAN_REVERSION", "False").lower() in ("true", "1", "yes", "t")
+USE_EVENT_DRIVEN = os.getenv("USE_EVENT_DRIVEN", "False").lower() in ("true", "1", "yes", "t")
+USE_WHALE = os.getenv("USE_WHALE", "False").lower() in ("true", "1", "yes", "t")
 
 # Track task execution for clean shutdown
 running = True
@@ -45,7 +49,11 @@ async def main():
     
     # 2. Start NLP / FinBERT Sentiment Worker (only for ML strategy)
     sentiment_worker = None
-    if not USE_SIMPLE_MEAN_REVERSION:
+    if USE_EVENT_DRIVEN:
+        logger.info("Using EVENT-DRIVEN strategy (no ML model, no sentiment worker)")
+    elif USE_WHALE:
+        logger.info("Using WHALE strategy (no ML model, no sentiment worker)")
+    elif not USE_SIMPLE_MEAN_REVERSION:
         sentiment_worker = SentimentWorker(market_context_dict)
         sentiment_worker.start()
     
@@ -53,6 +61,27 @@ async def main():
     if USE_SIMPLE_MEAN_REVERSION:
         logger.info("Using SIMPLE MEAN REVERSION strategy (no ML model)")
         strategy = MeanReversionStrategy(markets_meta)
+    elif USE_EVENT_DRIVEN:
+        logger.info("Using EVENT-DRIVEN strategy for election markets")
+        strategy = EventDrivenStrategy(markets_meta)
+    elif USE_WHALE:
+        logger.info("Using WHALE FOLLOWING strategy")
+        from py_clob_client.client import ClobClient
+        from core.config import PRIVATE_KEY, WALLET_ADDRESS
+        
+        # Initialize CLOB client for whale monitoring
+        client = ClobClient(
+            "https://clob.polymarket.com/",
+            chain_id=137,
+            key=PRIVATE_KEY
+        )
+        strategy = WhaleStrategy(
+            markets_meta,
+            client=client,
+            whale_threshold=float(os.getenv("WHALE_THRESHOLD", "50000")),
+            confidence_min=float(os.getenv("WHALE_CONFIDENCE", "0.6")),
+            position_size_pct=float(os.getenv("WHALE_POSITION_SIZE", "0.02"))
+        )
     else:
         from core.config import MODEL_PATH
         import joblib

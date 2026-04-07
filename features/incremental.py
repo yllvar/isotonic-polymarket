@@ -12,10 +12,15 @@ class IncrementalFeatures:
         # Max lookback for mid is 30 for mean_revert.
         # Max lookback for spread is 50 for spread_z.
         # Max lookback for differences is 14 for RSI.
+        # Max lookback for convergence (5 periods = ~5min) for event features.
         self.mids = deque(maxlen=30)
         self.spreads = deque(maxlen=50)
         self.diffs = deque(maxlen=14)
+        self.convergence_deque = deque(maxlen=5)
         self.last_mid = 0.0
+        self.last_spread = 0.0
+        self.price_streak = 0
+        self.last_unique_price = None
         
     def update(self, mid, spread):
         """
@@ -28,6 +33,17 @@ class IncrementalFeatures:
         self.mids.append(mid)
         self.spreads.append(spread)
         self.last_mid = mid
+        
+        if self.last_unique_price is not None and abs(mid - self.last_unique_price) < 0.001:
+            self.price_streak += 1
+        else:
+            self.price_streak = 0
+            self.last_unique_price = mid
+            
+        if len(self.mids) >= 2:
+            prev_mid = self.mids[-2]
+            convergence = (mid - 0.5) - (prev_mid - 0.5)
+            self.convergence_deque.append(convergence)
         
         # We need enough data to calculate all features.
         # Minimum needed: 50 spreads, 30 mids, 14 diffs.
@@ -66,6 +82,15 @@ class IncrementalFeatures:
             rs = avg_gain / avg_loss
             rsi = 100.0 - (100.0 / (1.0 + rs))
             
+        price_uncertainty = abs(mid - 0.5)
+        
+        convergence_rate = np.mean(list(self.convergence_deque)) if len(self.convergence_deque) >= 3 else 0.0
+        
+        spread_change = spread - self.last_spread if self.last_spread > 0 else 0.0
+        self.last_spread = spread
+        
+        convergence_magnitude = abs(np.mean(list(self.convergence_deque))) if len(self.convergence_deque) >= 3 else 0.0
+        
         return {
             "mid": mid,
             "spread": spread,
@@ -75,5 +100,10 @@ class IncrementalFeatures:
             "spread_z": spread_z,
             "mean_revert": mean_revert,
             "z_score": z_score,
-            "rsi": rsi
+            "rsi": rsi,
+            "price_uncertainty": price_uncertainty,
+            "convergence_rate": convergence_rate,
+            "spread_change": spread_change,
+            "convergence_magnitude": convergence_magnitude,
+            "price_streak": self.price_streak
         }

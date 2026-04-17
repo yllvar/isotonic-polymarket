@@ -4,7 +4,7 @@
         "builder": "NIXPACKS"
     },
     "deploy": {
-        "startCommand": "python research_bot.py",
+        "startCommand": "echo 'Research bot stopped' && sleep infinity",
         "restartPolicyType": "ON_FAILURE",
         "restartPolicyMaxRetries": 10,
         "environment": "cloud"
